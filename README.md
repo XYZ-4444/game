@@ -1,4 +1,4 @@
-# DualPlay Turbo Arena 2.1
+# DualPlay Turbo Arena 2.2
 
 Play car football on a Mac using your phone as a controller.
 
@@ -9,7 +9,7 @@ Play car football on a Mac using your phone as a controller.
 3. With Node.js 18 or later installed, run `node server.js`. Leave the terminal running.
 4. On the Mac, open http://127.0.0.1:8000.
 5. In **Play from your phone**, select **Blue / Player 1**. Scan the QR code using the phone's Camera app and open the link.
-6. Once the phone displays **Arena connected**, tap **Kick off / rematch**. Hold **Drive** and steer with another finger. Use **Boost** or **Dash** for bursts of speed.
+6. Once the phone displays **Arena connected**, tap **Kick off / rematch**. Push the left thumbstick in the direction you want the car to go. Push it farther to drive faster and release it to coast. With your right thumb, hold **Boost** or tap **Dash**.
 
 For a two-player match, select **1 vs 1 • Local controllers** on the Mac and scan the **Orange / Player 2** QR code with a second phone. The keyboard can also control either team.
 

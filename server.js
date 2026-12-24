@@ -127,6 +127,10 @@ function attachController(client, team) {
     const data = parse(raw);
     if (data?.type === 'input' && data.input) {
       const input = Object.fromEntries(keys.map(key => [key, data.input[key] === true]));
+      for (const axis of ['stickX', 'stickY']) {
+        const value = data.input[axis];
+        input[axis] = Number.isFinite(value) ? Math.max(-1, Math.min(1, value)) : 0;
+      }
       send(host, message('input', { input }));
     }
     if (data?.type === 'action' && ['start', 'pause'].includes(data.action)) {
