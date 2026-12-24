@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#080e1c"><title>DualPlay // Turbo Arena</title><link rel="stylesheet" href="style.css"><script src="script.js" defer></script></head>
-<body><header class="top"><a class="logo" href="index.html"><span class="mark">D<span>↗</span></span><span>DUAL<span class="cyan">PLAY</span><small>TURBO ARENA / 2.2</small></span></a><div class="status"><i id="dot"></i><span id="connection">Waiting for controller</span></div></header>
+<body><header class="top"><a class="logo" href="index.html"><span class="mark">D<span>↗</span></span><span>DUAL<span class="cyan">PLAY</span><small>TURBO ARENA / 2.3</small></span></a><div class="status"><i id="dot"></i><span id="connection">Waiting for controller</span></div></header>
 <main id="game" hidden><div class="hero"><div><p class="eyebrow">// TWO SCREENS • ONE ARENA</p><h1>Drive. Boost. <em>Score.</em></h1><p>High-speed car football. Rule the pitch, not the road.</p></div><div class="actions"><button id="open1" class="primary">Open blue controller ↗</button><button id="open2">Open orange controller ↗</button></div></div>
 <div class="layout"><section class="panel gamepanel"><div class="scoreboard"><div class="team blue"><span>BLUE / YOU</span><strong id="blueScore">0</strong></div><div class="clock"><small id="matchLabel">1V1 • BOT MATCH</small><strong id="clock">1:30</strong><small id="phaseLabel">KICKOFF</small></div><div class="team orange"><span id="orangeName">ORANGE / BOT</span><strong id="orangeScore">0</strong></div></div>
 <div class="arena"><canvas id="pitch" width="960" height="540" aria-label="Top-down car football arena"></canvas><div id="overlay" class="overlay"><div class="overlaycard"><p id="overlayTag" class="eyebrow">THE STADIUM IS YOURS</p><h2 id="overlayTitle">TURBO<br>ARENA</h2><p id="overlayText">Hit the ball with your car. Boost past your rival. Score in the orange goal.</p><button id="start" class="primary">Kick off →</button><small>Open a controller or use WASD + Space + Shift</small></div></div><div id="announcement" class="announcement" hidden></div></div>
@@ -52,8 +52,8 @@
         <span class="stick-label">DRIVE &amp; STEER</span>
       </div>
       <div class="powers">
-        <button class="control nitro" data-control="boost" aria-label="Hold to boost">⚡<small>BOOST</small></button>
-        <button class="control dash" data-control="dash" aria-label="Tap to dash">↯<small>DASH</small></button>
+        <button class="control nitro" data-control="boost" aria-label="Hold to boost"><span class="power-icon" aria-hidden="true">⚡</span><small>BOOST</small></button>
+        <button class="control dash" data-control="dash" aria-label="Tap to dash"><span class="power-icon" aria-hidden="true">↯</span><small>DASH</small></button>
       </div>
     </div>
     <div class="actions"><button id="remoteStart" class="primary">Kick off / rematch</button><button id="remotePause">Pause / resume</button></div>

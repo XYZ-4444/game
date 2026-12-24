@@ -13,7 +13,7 @@
 .control { -webkit-touch-callout: none; -webkit-user-select: none; }
 
 .phone-pad {
-  --stick-accent: var(--cyan);
+  --stick-accent: #18f0ec;
   overscroll-behavior: none;
 }
 
@@ -77,10 +77,10 @@
   aspect-ratio: 1;
   display: grid;
   place-items: center;
-  border: 1px solid #42738b;
+  border: 3px solid var(--stick-accent);
   border-radius: 50%;
-  background: radial-gradient(circle, #25485c, #101d30 68%);
-  box-shadow: inset 0 0 12px #080e1c;
+  background: radial-gradient(circle, #253c4c 0 39%, #070f16 41% 45%, #38505e 46%, #162933 49%, #07141d 69%);
+  box-shadow: inset 0 0 0 4px #11252b, 0 0 0 4px #040c12, 0 0 16px #10ded52a;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -93,15 +93,15 @@
 
 .stick-ring {
   position: absolute;
-  inset: 21%;
-  border: 1px dashed #6896a7;
+  inset: 17%;
+  border: 2px solid #395365;
   border-radius: 50%;
 }
 
 .stick-arrow {
   position: absolute;
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--stick-accent);
+  font-size: clamp(11px, 2vw, 20px);
   line-height: 1;
 }
 
@@ -115,8 +115,9 @@
   aspect-ratio: 1;
   border-radius: 50%;
   border: 2px solid var(--stick-accent);
-  background: #1c3c51;
-  box-shadow: 0 3px 12px #030a14;
+  z-index: 1;
+  background: linear-gradient(140deg, #eeffff -28%, var(--stick-accent) 45%, #13918f);
+  box-shadow: inset 0 0 0 3px #ffffff38, 0 4px 0 #144247, 0 6px 9px #000b;
 }
 
 .thumbstick.active {
@@ -124,7 +125,7 @@
 }
 
 .thumbstick.active .stick-knob {
-  background: var(--stick-accent);
+  filter: brightness(1.12);
 }
 
 .stick-label {
@@ -136,38 +137,45 @@
 
 .phone-pad .powers {
   grid-template-columns: 1fr;
-  grid-template-rows: 1fr 1fr;
-  gap: 8px;
+  justify-items: center;
+  gap: 10px;
   margin: 0;
 }
 
-.phone-pad .control {
-  min-height: clamp(58px, 17vw, 82px);
-  font-size: 26px;
-}
-
-.phone-pad .control small {
-  font-size: 11px;
+.phone-pad .powers .control {
+  width: min(100%, clamp(66px, 20vw, 102px));
+  min-height: 0;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--button-face);
+  border: 3px solid var(--button-edge);
+  color: #06222a;
+  box-shadow: inset 0 0 0 3px #ffffff38, inset 0 -5px 8px #0002, 0 4px 0 #030b11, 0 5px 12px #0008;
 }
 
 .phone-pad .nitro {
-  border-color: #37819b;
-  background: #13344a;
+  --button-face: linear-gradient(145deg, #87fff7, #13e9e5 48%, #00c6c9);
+  --button-edge: #72fff6;
 }
 
 .phone-pad .dash {
-  border-color: #68549a;
-  background: #2a2243;
+  --button-face: linear-gradient(145deg, #ffe48f, #ffc145 48%, #f0a425);
+  --button-edge: #ffdf85;
 }
 
-.phone-pad .control.pressed {
-  color: #061421;
-  background: var(--cyan);
+.phone-pad .powers small {
+  margin: 0;
+  font-size: clamp(15px, 2.8vw, 22px);
+  letter-spacing: -.03em;
+  font-weight: 900;
+  font-style: italic;
 }
 
-.phone-pad .dash.pressed {
-  background: var(--purple);
-}
+.phone-pad .power-icon { display: none; }
+.phone-pad .powers .pressed { transform: scale(.94); filter: brightness(.88); }
 
 .phone-pad .actions {
   flex-wrap: nowrap;
@@ -178,18 +186,34 @@
   line-height: 1.15;
 }
 
-@media (orientation: landscape) and (max-height: 560px) {
-  .phone-pad .controller { max-width: 760px; }
-  .phone-pad .pad { padding: 8px 14px; }
-  .phone-pad .remote-overview {
-    display: grid;
-    grid-template-columns: 1.5fr 1fr;
-    gap: 18px;
-    align-items: center;
+@media (orientation: landscape) {
+  .phone-pad body {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
   }
-  .phone-pad .pad-inputs { margin-block: 5px; }
-  .phone-pad .thumbstick { width: min(100%, clamp(84px, 35dvh, 170px)); }
-  .phone-pad .powers { width: min(100%, 168px); justify-self: end; }
-  .phone-pad .control { min-height: clamp(44px, 16dvh, 70px); }
-  .phone-pad .hint { margin-bottom: 0; }
+  .phone-pad .top { width: 100%; margin: 0 auto; }
+  .phone-pad .controller { display: flex; flex: 1; width: 100%; max-width: 1050px; }
+  .phone-pad .pad {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(110px, .83fr) minmax(0, .85fr);
+    grid-template-areas: "stick team powers" "stick hud powers" "stick actions powers";
+    align-content: center;
+    align-items: center;
+    gap: 8px clamp(8px, 2.5vw, 24px);
+    margin-block: 5px;
+    padding: 8px clamp(8px, 3vw, 28px);
+    background: radial-gradient(ellipse at 20% 45%, #123041 0%, transparent 45%), #08131d;
+  }
+  .phone-pad .pad-inputs { display: contents; }
+  .phone-pad .analog-steering { grid-area: stick; }
+  .phone-pad .thumbstick { width: min(100%, 60dvh, 260px); }
+  .phone-pad .powers { grid-area: powers; gap: clamp(6px, 2dvh, 12px); }
+  .phone-pad .powers .control { width: min(100%, 29dvh, 110px); }
+  .phone-pad .padhead { grid-area: team; flex-wrap: wrap; font-size: 10px; }
+  .phone-pad .remote-overview { display: block; grid-area: hud; }
+  .phone-pad .remotehud { margin-top: 0; }
+  .phone-pad .actions { grid-area: actions; flex-direction: column; }
+  .phone-pad .hint, .phone-pad .stick-label { display: none; }
 }
