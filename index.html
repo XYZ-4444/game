@@ -1,138 +1,18 @@
 <!DOCTYPE html>
-<html lang="en">
-
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta name="theme-color" content="#080e1c">
-    <title>DualPlay // Turbo Arena</title>
-    <link rel="stylesheet" href="style.css">
-    <script src="script.js" defer></script>
-</head>
-
-<body>
-    <header class="top"><a class="logo" href="index.html"><span class="mark">D<span>↗</span></span><span>DUAL<span
-                    class="cyan">PLAY</span><small>TURBO ARENA / 02</small></span></a>
-        <div class="status"><i id="dot"></i><span id="connection">Waiting for controller</span></div>
-    </header>
-    <main id="game" hidden>
-        <div class="hero">
-            <div>
-                <p class="eyebrow">// TWO SCREENS • ONE ARENA</p>
-                <h1>Drive. Boost. <em>Score.</em></h1>
-                <p>High-speed car football. Rule the pitch, not the road.</p>
-            </div>
-            <div class="actions"><button id="open1" class="primary">Open blue controller ↗</button><button
-                    id="open2">Open orange controller ↗</button></div>
-        </div>
-        <div class="layout">
-            <section class="panel gamepanel">
-                <div class="scoreboard">
-                    <div class="team blue"><span>BLUE / YOU</span><strong id="blueScore">0</strong></div>
-                    <div class="clock"><small id="matchLabel">1V1 • BOT MATCH</small><strong
-                            id="clock">1:30</strong><small id="phaseLabel">KICKOFF</small></div>
-                    <div class="team orange"><span id="orangeName">ORANGE / BOT</span><strong
-                            id="orangeScore">0</strong></div>
-                </div>
-                <div class="arena"><canvas id="pitch" width="960" height="540"
-                        aria-label="Top-down car football arena"></canvas>
-                    <div id="overlay" class="overlay">
-                        <div class="overlaycard">
-                            <p id="overlayTag" class="eyebrow">THE STADIUM IS YOURS</p>
-                            <h2 id="overlayTitle">TURBO<br>ARENA</h2>
-                            <p id="overlayText">Hit the ball with your car. Boost past your rival. Score in the orange
-                                goal.</p><button id="start" class="primary">Kick off →</button><small>Open a controller
-                                or use WASD + Space + Shift</small>
-                        </div>
-                    </div>
-                    <div id="announcement" class="announcement" hidden></div>
-                </div>
-                <div class="hud">
-                    <div class="boostinfo"><span>BLUE BOOST <b id="blueBoost">100%</b></span>
-                        <div class="track"><i id="blueBar"></i></div>
-                    </div>
-                    <div class="matchactions"><button id="sound" aria-pressed="false">Sound: off</button><button
-                            id="pause" disabled>Pause</button></div>
-                    <div class="boostinfo orangeboost"><span>ORANGE BOOST <b id="orangeBoost">100%</b></span>
-                        <div class="track"><i id="orangeBar"></i></div>
-                    </div>
-                </div>
-            </section>
-            <aside>
-                <section class="panel side">
-                    <p class="eyebrow">01 / MATCH SETUP</p>
-                    <h2>Choose your rival</h2><label for="mode">Game mode</label><select id="mode">
-                        <option value="bot">1 vs 1 • Computer rival</option>
-                        <option value="local">1 vs 1 • Local controllers</option>
-                    </select><label for="difficulty">Bot difficulty</label><select id="difficulty">
-                        <option value="rookie">Rookie</option>
-                        <option value="pro" selected>Pro</option>
-                        <option value="elite">Elite</option>
-                    </select><label for="duration">Match duration</label><select id="duration">
-                        <option value="60">60 seconds</option>
-                        <option value="90" selected>90 seconds</option>
-                        <option value="180">3 minutes</option>
-                    </select>
-                    <p id="setupHint" class="hint">Change settings before kickoff or after a match.</p>
-                </section>
-                <section class="panel side">
-                    <p class="eyebrow">02 / CONNECT</p>
-                    <h2>Second screen</h2>
-                    <p>Open a controller in another window of this browser. Keep the arena visible.</p><button
-                        id="copy1">Copy blue controller link</button>
-                    <p id="copyNotice" class="hint" role="status"></p>
-                    <div class="peer"><i id="blueDot"></i> Blue controller <b id="blueConn">Offline</b></div>
-                    <div class="peer"><i id="orangeDot"></i> Orange controller <b id="orangeConn">Offline</b></div>
-                </section>
-                <section class="panel side">
-                    <p class="eyebrow">03 / CONTROLS</p>
-                    <h2>Master the pitch</h2>
-                    <p><b>W / S</b> Drive / reverse<br><b>A / D</b> Steer<br><b>Space</b> Boost • <b>Shift</b>
-                        Dash<br><b>P</b> Pause</p>
-                    <p class="hint">Local orange keyboard: arrows, Enter (boost), / (dash). Collect glowing pads to
-                        refill boost.</p>
-                </section>
-                <section class="panel side">
-                    <p class="eyebrow">04 / LOCAL RECORD</p>
-                    <div class="records">
-                        <div><small>PLAYED</small><b id="played">0</b></div>
-                        <div><small>BLUE WINS</small><b id="wins">0</b></div>
-                        <div><small>GOALS</small><b id="goals">0</b></div>
-                    </div>
-                </section>
-            </aside>
-        </div>
-    </main>
-    <main id="controller" class="controller" hidden>
-        <p class="eyebrow">// REMOTE GAMEPAD</p>
-        <h1>Take <em>control.</em></h1>
-        <p>Keep the arena open in another visible browser window.</p>
-        <section class="panel pad">
-            <div class="padhead"><span id="padTeam">BLUE TEAM</span><b id="remotePhase">OFFLINE</b></div>
-            <div class="remotehud">
-                <div><small>BLUE</small><strong id="remoteBlue">0</strong></div>
-                <div><small>TIME</small><strong id="remoteTime">1:30</strong></div>
-                <div><small>ORANGE</small><strong id="remoteOrange">0</strong></div>
-            </div>
-            <div class="padboost"><span>YOUR BOOST <b id="remoteBoost">100%</b></span>
-                <div class="track"><i id="remoteBar"></i></div>
-            </div>
-            <div class="padcontrols">
-                <div class="steer"><button class="control" data-control="left"
-                        aria-label="Steer left">◀<small>LEFT</small></button><button class="control"
-                        data-control="right" aria-label="Steer right">▶<small>RIGHT</small></button></div>
-                <div class="pedals"><button class="control go" data-control="up"
-                        aria-label="Accelerate">▲<small>DRIVE</small></button><button class="control"
-                        data-control="down" aria-label="Reverse">▼<small>REVERSE</small></button></div>
-            </div>
-            <div class="powers"><button class="control nitro" data-control="boost">⚡<small>BOOST</small></button><button
-                    class="control dash" data-control="dash">↯<small>DASH</small></button></div>
-            <div class="actions"><button id="remoteStart" class="primary">Kick off / rematch</button><button
-                    id="remotePause">Pause / resume</button></div>
-            <p class="hint">Hold controls together. Keyboard: WASD, Space, Shift. Dash has a cooldown.</p>
-        </section><a class="back" href="index.html">← Open arena</a>
-    </main>
-    <footer>DUALPLAY TURBO ARENA · ORIGINAL CAR FOOTBALL PROTOTYPE · NO EXTERNAL ASSETS</footer>
-</body>
-
-</html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080e1c"><title>DualPlay // Turbo Arena</title><link rel="stylesheet" href="style.css"><script src="script.js" defer></script></head>
+<body><header class="top"><a class="logo" href="index.html"><span class="mark">D<span>↗</span></span><span>DUAL<span class="cyan">PLAY</span><small>TURBO ARENA / 2.1</small></span></a><div class="status"><i id="dot"></i><span id="connection">Waiting for controller</span></div></header>
+<main id="game" hidden><div class="hero"><div><p class="eyebrow">// TWO SCREENS • ONE ARENA</p><h1>Drive. Boost. <em>Score.</em></h1><p>High-speed car football. Rule the pitch, not the road.</p></div><div class="actions"><button id="open1" class="primary">Open blue controller ↗</button><button id="open2">Open orange controller ↗</button></div></div>
+<div class="layout"><section class="panel gamepanel"><div class="scoreboard"><div class="team blue"><span>BLUE / YOU</span><strong id="blueScore">0</strong></div><div class="clock"><small id="matchLabel">1V1 • BOT MATCH</small><strong id="clock">1:30</strong><small id="phaseLabel">KICKOFF</small></div><div class="team orange"><span id="orangeName">ORANGE / BOT</span><strong id="orangeScore">0</strong></div></div>
+<div class="arena"><canvas id="pitch" width="960" height="540" aria-label="Top-down car football arena"></canvas><div id="overlay" class="overlay"><div class="overlaycard"><p id="overlayTag" class="eyebrow">THE STADIUM IS YOURS</p><h2 id="overlayTitle">TURBO<br>ARENA</h2><p id="overlayText">Hit the ball with your car. Boost past your rival. Score in the orange goal.</p><button id="start" class="primary">Kick off →</button><small>Open a controller or use WASD + Space + Shift</small></div></div><div id="announcement" class="announcement" hidden></div></div>
+<div class="hud"><div class="boostinfo"><span>BLUE BOOST <b id="blueBoost">100%</b></span><div class="track"><i id="blueBar"></i></div></div><div class="matchactions"><button id="sound" aria-pressed="false">Sound: off</button><button id="pause" disabled>Pause</button></div><div class="boostinfo orangeboost"><span>ORANGE BOOST <b id="orangeBoost">100%</b></span><div class="track"><i id="orangeBar"></i></div></div></div></section>
+<aside><section class="panel side"><p class="eyebrow">01 / MATCH SETUP</p><h2>Choose your rival</h2><label for="mode">Game mode</label><select id="mode"><option value="bot">1 vs 1 • Computer rival</option><option value="local">1 vs 1 • Local controllers</option></select><label for="difficulty">Bot difficulty</label><select id="difficulty"><option value="rookie">Rookie</option><option value="pro" selected>Pro</option><option value="elite">Elite</option></select><label for="duration">Match duration</label><select id="duration"><option value="60">60 seconds</option><option value="90" selected>90 seconds</option><option value="180">3 minutes</option></select><p id="setupHint" class="hint">Change settings before kickoff or after a match.</p></section><section class="panel side"><p class="eyebrow">02 / CONNECT</p><h2>Play from your phone</h2>
+<p id="pairHint" class="hint" role="status">For phone play, run <code>node server.js</code> and open <code>127.0.0.1:8000</code> on this Mac.</p>
+<div id="phonePairing" hidden>
+  <div id="networkChoices" hidden><label for="pairNetwork">Mac network address</label><select id="pairNetwork"></select></div>
+  <label for="pairTeam">Phone controller team</label><select id="pairTeam"><option value="blue">Blue / Player 1</option><option value="orange">Orange / Player 2</option></select>
+  <img id="phoneQr" width="208" height="208" alt="Scan this QR code with your phone camera to open the controller">
+  <button id="copyPhone">Copy phone link</button>
+</div>
+<button id="copy1">Copy browser-tab controller link</button><p id="copyNotice" class="hint" role="status"></p><div class="peer"><i id="blueDot"></i> Blue controller <b id="blueConn">Offline</b></div><div class="peer"><i id="orangeDot"></i> Orange controller <b id="orangeConn">Offline</b></div></section><section class="panel side"><p class="eyebrow">03 / CONTROLS</p><h2>Master the pitch</h2><p><b>W / S</b> Drive / reverse<br><b>A / D</b> Steer<br><b>Space</b> Boost • <b>Shift</b> Dash<br><b>P</b> Pause</p><p class="hint">Local orange keyboard: arrows, Enter (boost), / (dash). Collect glowing pads to refill boost.</p></section><section class="panel side"><p class="eyebrow">04 / LOCAL RECORD</p><div class="records"><div><small>PLAYED</small><b id="played">0</b></div><div><small>BLUE WINS</small><b id="wins">0</b></div><div><small>GOALS</small><b id="goals">0</b></div></div></section></aside></div></main>
+<main id="controller" class="controller" hidden><p class="eyebrow">// REMOTE GAMEPAD</p><h1>Take <em>control.</em></h1><p id="padIntro">Keep the arena visible on your Mac. Hold Drive and steer with your other thumb.</p><section class="panel pad"><div class="padhead"><span id="padTeam">BLUE TEAM</span><b id="remotePhase">OFFLINE</b></div><div class="remotehud"><div><small>BLUE</small><strong id="remoteBlue">0</strong></div><div><small>TIME</small><strong id="remoteTime">1:30</strong></div><div><small>ORANGE</small><strong id="remoteOrange">0</strong></div></div><div class="padboost"><span>YOUR BOOST <b id="remoteBoost">100%</b></span><div class="track"><i id="remoteBar"></i></div></div><div class="padcontrols"><div class="steer"><button class="control" data-control="left" aria-label="Steer left">◀<small>LEFT</small></button><button class="control" data-control="right" aria-label="Steer right">▶<small>RIGHT</small></button></div><div class="pedals"><button class="control go" data-control="up" aria-label="Accelerate">▲<small>DRIVE</small></button><button class="control" data-control="down" aria-label="Reverse">▼<small>REVERSE</small></button></div></div><div class="powers"><button class="control nitro" data-control="boost">⚡<small>BOOST</small></button><button class="control dash" data-control="dash">↯<small>DASH</small></button></div><div class="actions"><button id="remoteStart" class="primary">Kick off / rematch</button><button id="remotePause">Pause / resume</button></div><p class="hint">Hold controls together. Keyboard: WASD, Space, Shift. Dash has a cooldown.</p></section><a class="back" href="index.html">← Open arena</a></main>
+<footer>DUALPLAY TURBO ARENA · ORIGINAL CAR FOOTBALL PROTOTYPE · LOCAL MULTIPLAYER</footer></body></html>

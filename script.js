@@ -1,9 +1,19 @@
 'use strict';
 const $=id=>document.getElementById(id), params=new URLSearchParams(location.search), isPad=params.get('mode')==='controller', slot=params.get('team')==='orange'?'orange':'blue', role=isPad?'controller':'game', id=Math.random().toString(36).slice(2);
-const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('dualplay-turbo-arena-v2'):null;
+const phoneTicket = isPad && new URLSearchParams(location.hash.slice(1)).get('pair');
+const channel = !phoneTicket && typeof BroadcastChannel === 'function'
+  ? new BroadcastChannel('dualplay-turbo-arena-v2') : null;
 const keys=['up','down','left','right','boost','dash'], blank=()=>Object.fromEntries(keys.map(k=>[k,false]));
-const held=new Set(), pointers=new Map(), peers=new Map();let lastGame=0, remoteState=null;
-const post=(type,extra={})=>channel?.postMessage({type,id,role,slot,...extra});
+const held=new Set(), pointers=new Map(), peers=new Map();
+const networkPeers = new Set();
+let lastGame=0, remoteState=null, socket=null, leaving=false;
+
+function post(type, extra = {}) {
+  channel?.postMessage({ type, id, role, slot, ...extra });
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type, ...extra }));
+  }
+}
 const keyMap={w:'up',s:'down',a:'left',d:'right',' ':'boost',Shift:'dash'}, orangeMap={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'boost','/':'dash'};
 const keyboard=(team)=>Object.fromEntries(keys.map(k=>[k,held.has(team+':'+k)]));
 function padInput(){const s=keyboard('blue');for(const k of pointers.values())s[k]=true;return s;}
@@ -11,10 +21,114 @@ function inputChanged(){if(isPad){const s=padInput();document.querySelectorAll('
 function clearInput(){held.clear();pointers.clear();inputChanged();}
 function routeKey(e){const k=e.key.length===1?e.key.toLowerCase():e.key;if(isPad)return keyMap[k]||orangeMap[k]?['blue',keyMap[k]||orangeMap[k]]:null;if(keyMap[k])return ['blue',keyMap[k]];if(orangeMap[k])return [matchMode==='local'?'orange':'blue',orangeMap[k]];return null;}
 window.addEventListener('keydown',e=>{if(e.target.matches('select,input,textarea'))return;if(e.target.matches('button')&&e.key==='Enter')return;const a=routeKey(e);if(a){e.preventDefault();held.add(a.join(':'));inputChanged();}else if(!e.repeat&&e.key.toLowerCase()==='p'){if(isPad)post('action',{action:'pause'});else togglePause();}});
-window.addEventListener('keyup',e=>{const a=routeKey(e);if(a){held.delete(a.join(':'));inputChanged();}});window.addEventListener('blur',clearInput);window.addEventListener('pagehide',()=>{clearInput();post('bye');});
-function live(team){return [...peers.values()].some(p=>p.slot===team&&Date.now()-p.time<2200);}
-function connection(){if(isPad){const ok=!!channel&&Date.now()-lastGame<2200;$('dot').classList.toggle('online',ok);$('connection').textContent=!channel?'Browser communication unavailable':ok?'Arena connected':'Waiting for arena';$('remotePhase').textContent=ok?(remoteState?.phase||'READY').toUpperCase():'OFFLINE';if(remoteState){$('remoteBlue').textContent=remoteState.blue;$('remoteOrange').textContent=remoteState.orange;$('remoteTime').textContent=fmt(remoteState.time);const val=Math.round(remoteState[slot+'Boost']);$('remoteBoost').textContent=val+'%';$('remoteBar').style.width=val+'%';}}else{const a=live('blue'),b=live('orange');$('dot').classList.toggle('online',a||b);$('connection').textContent=!channel?'Browser communication unavailable':a&&b?'2 controllers connected':a||b?'1 controller connected':'Waiting for controller';for(const [team,ok] of [['blue',a],['orange',b]]){$(team+'Dot').classList.toggle('online',ok);$(team+'Conn').textContent=ok?'Online':'Offline';}}}
-if(channel)channel.onmessage=e=>{const m=e.data;if(!m||m.role===role||m.id===id)return;if(isPad){if(m.type==='state'){lastGame=Date.now();remoteState=m.state;}if(m.type==='hello'){lastGame=Date.now();post('input',{input:padInput()});}if(m.type==='bye')lastGame=0;}else{if(m.type==='bye')peers.delete(m.id);else{const old=peers.get(m.id);peers.set(m.id,{slot:m.slot,time:Date.now(),input:m.type==='input'?m.input:old?.input||blank()});}if(m.type==='hello')sendState();if(m.type==='action'){if(m.action==='start')startMatch();if(m.action==='pause')togglePause();}}connection();};
+window.addEventListener('keyup',e=>{const a=routeKey(e);if(a){held.delete(a.join(':'));inputChanged();}});
+window.addEventListener('blur', clearInput);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearInput();
+});
+window.addEventListener('pagehide', () => {
+  leaving = true;
+  clearInput();
+  post('bye');
+  socket?.close();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload();
+});
+
+function live(team) {
+  return [...peers.values()].some(peer => peer.slot === team && Date.now() - peer.time < 2200);
+}
+
+function connection() {
+  if (isPad) {
+    const online = Date.now() - lastGame < 2200;
+    $('dot').classList.toggle('online', online);
+    $('connection').textContent = online ? 'Arena connected' : 'Waiting for arena';
+    $('remotePhase').textContent = online ? (remoteState?.phase || 'READY').toUpperCase() : 'OFFLINE';
+    $('remoteStart').disabled = $('remotePause').disabled = !online;
+    if (!remoteState) return;
+    $('remoteBlue').textContent = remoteState.blue;
+    $('remoteOrange').textContent = remoteState.orange;
+    $('remoteTime').textContent = fmt(remoteState.time);
+    const boost = Math.round(remoteState[slot + 'Boost']) + '%';
+    $('remoteBoost').textContent = boost;
+    $('remoteBar').style.width = boost;
+    return;
+  }
+
+  let connected = 0;
+  for (const team of ['blue', 'orange']) {
+    const online = live(team);
+    if (online) connected++;
+    $(team + 'Dot').classList.toggle('online', online);
+    $(team + 'Conn').textContent = online ? 'Online' : 'Offline';
+  }
+  $('dot').classList.toggle('online', connected > 0);
+  $('connection').textContent = ['Waiting for controller', '1 controller connected', '2 controllers connected'][connected];
+}
+
+function receive(message, network = false) {
+  if (!message || message.role === role || message.id === id) return;
+  if (isPad) {
+    if (message.type === 'state') {
+      lastGame = Date.now();
+      remoteState = message.state;
+    }
+    if (message.type === 'hello') {
+      lastGame = Date.now();
+      post('input', { input: padInput() });
+    }
+    if (message.type === 'bye') lastGame = 0;
+  } else if (message.type === 'bye') {
+    peers.delete(message.id);
+    networkPeers.delete(message.id);
+  } else {
+    const previous = peers.get(message.id);
+    const input = message.type === 'input' ? message.input : previous?.input || blank();
+    peers.set(message.id, { slot: message.slot, time: Date.now(), input });
+    if (network) networkPeers.add(message.id);
+    if (message.type === 'hello') sendState();
+    if (message.type === 'action') {
+      if (message.action === 'start') startMatch();
+      if (message.action === 'pause') togglePause();
+    }
+  }
+  connection();
+}
+
+if (channel) channel.onmessage = event => receive(event.data);
+
+function connectNetwork(ticket, onStatus = () => {}) {
+  if (leaving) return;
+  const url = new URL('/connect', location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.searchParams.set('ticket', ticket);
+  socket = new WebSocket(url);
+  socket.onopen = () => {
+    onStatus('open');
+    if (isPad) post('input', { input: padInput() });
+    else sendState();
+  };
+  socket.onmessage = event => receive(JSON.parse(event.data), true);
+  socket.onclose = event => {
+    if (isPad) {
+      lastGame = 0;
+      clearInput();
+    } else {
+      for (const id of networkPeers) peers.delete(id);
+      networkPeers.clear();
+    }
+    connection();
+    if (leaving) return;
+    if (event.code === 4009) {
+      onStatus('duplicate');
+      return;
+    }
+    onStatus('closed');
+    setTimeout(() => connectNetwork(ticket, onStatus), 1000);
+  };
+}
 function getInput(team){const s=keyboard(team);for(const [pid,p] of peers){if(Date.now()-p.time>2200){peers.delete(pid);continue;}if(p.slot===team)for(const k of keys)s[k] ||= !!p.input[k];}return s;}
 const W=960,H=540,L=82,R=878,T=48,B=492,G1=190,G2=350,CR=19,BR=13,TAU=Math.PI*2,clamp=(n,a,b)=>Math.max(a,Math.min(b,n)),angleDiff=(a,b)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
 const canvas=$('pitch'),ctx=canvas.getContext('2d');
@@ -54,4 +168,55 @@ function frame(now){const dt=Math.min(.05,(now-(lastFrame||now))/1000);lastFrame
 function controllerUrl(team){const u=new URL(location.href);u.search='?mode=controller&team='+team;u.hash='';return u.href;}
 function openController(team){const win=window.open(controllerUrl(team),'DualPlayTurbo'+team,'popup,width=490,height=760');if(!win)$('copyNotice').textContent='Popup blocked. Open this URL in a new window: '+controllerUrl(team);}
 if(isPad){$('controller').hidden=false;$('padTeam').textContent=slot.toUpperCase()+' TEAM';if(slot==='orange')$('padTeam').style.color='#ff9a51';document.querySelectorAll('[data-control]').forEach(b=>{b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);pointers.set(e.pointerId,b.dataset.control);inputChanged();});const release=e=>{pointers.delete(e.pointerId);inputChanged();};for(const type of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(type,release);});$('remoteStart').onclick=()=>post('action',{action:'start'});$('remotePause').onclick=()=>post('action',{action:'pause'});}else{$('game').hidden=false;renderRecord();$('start').onclick=startMatch;$('pause').onclick=togglePause;$('open1').onclick=()=>openController('blue');$('open2').onclick=()=>openController('orange');$('copy1').onclick=async()=>{try{await navigator.clipboard.writeText(controllerUrl('blue'));$('copyNotice').textContent='Link copied.';}catch{$('copyNotice').textContent=controllerUrl('blue');}};$('sound').onclick=async()=>{try{if(!audio)audio=new (window.AudioContext||window.webkitAudioContext)();if(audio.state==='suspended')await audio.resume();sound=!sound;$('sound').textContent='Sound: '+(sound?'on':'off');$('sound').setAttribute('aria-pressed',String(sound));if(sound)sfx('kick');}catch{$('sound').textContent='Sound unavailable';}};$('duration').onchange=()=>{if(phase==='ready'){time=Number($('duration').value);hud();}};requestAnimationFrame(frame);}
-post('hello');connection();setInterval(()=>{if(isPad)post('input',{input:padInput()});else sendState();connection();},300);
+async function setupPhonePairing() {
+  if (location.hostname !== '127.0.0.1' || location.protocol !== 'http:') return;
+  try {
+    const response = await fetch('/pairing');
+    if (!response.ok) return;
+    const { host, options } = await response.json();
+    const network = $('pairNetwork');
+    const team = $('pairTeam');
+    for (const option of options) {
+      network.add(new Option(option.ip + ' (' + option.name + ')', option.ip));
+    }
+    $('networkChoices').hidden = options.length < 2;
+    const selected = () => options[network.selectedIndex][team.value];
+    function updateQr() {
+      $('phoneQr').src = selected().qr;
+      $('copyNotice').textContent = '';
+    }
+    if (options.length) updateQr();
+    network.onchange = team.onchange = updateQr;
+    $('copyPhone').onclick = async () => {
+      const { url } = selected();
+      try {
+        await navigator.clipboard.writeText(url);
+        $('copyNotice').textContent = 'Phone link copied.';
+      } catch {
+        $('copyNotice').textContent = url;
+      }
+    };
+    connectNetwork(host, status => {
+      $('phonePairing').hidden = status !== 'open' || !options.length;
+      $('pairHint').textContent = status === 'duplicate'
+        ? 'Phone play is active in another arena tab. Close that tab and reload here.'
+        : status === 'closed'
+          ? 'Phone connection lost. If you restarted the server, reload the arena for a new code.'
+          : options.length
+            ? 'Connect both devices to the same Wi-Fi. Scan with your phone camera, then open the link.'
+            : 'Connect this Mac to Wi-Fi and reload to generate a QR code.';
+    });
+  } catch {
+    // The arena can also run on ordinary static hosting for same-browser play.
+  }
+}
+
+if (phoneTicket) connectNetwork(phoneTicket);
+if (!isPad) setupPhonePairing();
+post('hello');
+connection();
+setInterval(() => {
+  if (isPad) post('input', { input: padInput() });
+  else sendState();
+  connection();
+}, 300);
