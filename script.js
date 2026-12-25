@@ -19,6 +19,44 @@ function startBrowserGame() {
   const slotTeam = (s) => (s.startsWith("orange") ? "orange" : "blue");
   const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
   const isLocalMode = (m) => m === "local" || m === "local2v2";
+  const VALID_MODES = ["bot", "local", "bot2v2", "local2v2"];
+  const DURATIONS_1V1 = [
+    [60, "60 seconds"],
+    [90, "90 seconds"],
+    [180, "3 minutes"],
+    [300, "5 minutes"],
+  ];
+  const DURATIONS_2V2 = [
+    [60, "60 seconds"],
+    [90, "90 seconds"],
+    [180, "3 minutes"],
+    [300, "5 minutes"],
+    [600, "10 minutes"],
+    [900, "15 minutes"],
+  ];
+  function durationListFor(mode) {
+    return is2v2Mode(mode) ? DURATIONS_2V2 : DURATIONS_1V1;
+  }
+  function sanitizeDuration(mode, value) {
+    const list = durationListFor(mode);
+    const n = Number(value);
+    if (list.some(([v]) => v === n)) return n;
+    return n > 300 ? 300 : 90;
+  }
+  function syncDurationSelect(select, mode, preferred) {
+    if (!select) return 90;
+    const list = durationListFor(mode);
+    const want = sanitizeDuration(mode, preferred ?? select.value);
+    const sig = list.map(([v]) => v).join(",");
+    if (select.dataset.sig !== sig) {
+      select.replaceChildren(
+        ...list.map(([v, label]) => new Option(label, String(v))),
+      );
+      select.dataset.sig = sig;
+    }
+    select.value = String(want);
+    return want;
+  }
   const onlineRoom = fragment.get("p");
   const onlineTicket = fragment.get("k");
   const isOnlinePad = !!(onlineRoom && onlineTicket);
@@ -209,6 +247,8 @@ function startBrowserGame() {
       toggleFullscreen();
     } else if (e.key === "Escape" && !isPad) {
       setSettingsOpen(false);
+    } else if (e.key === "Escape" && isPad) {
+      setPadSettingsOpen(false);
     }
   });
   window.addEventListener("keyup", (e) => {
@@ -249,6 +289,32 @@ function startBrowserGame() {
         ? (remoteState?.phase || "READY").toUpperCase()
         : "OFFLINE";
       $("remoteStart").disabled = $("remotePause").disabled = !online;
+      const canEdit =
+        online && ["ready", "over"].includes(remoteState?.phase || "ready");
+      if ($("padMode")) {
+        $("padMode").disabled = !canEdit;
+        $("padDuration").disabled = !canEdit;
+        $("padSettingsHint").textContent = !online
+          ? "Connect to the arena to change match settings."
+          : canEdit
+            ? "Changes apply to the arena right away."
+            : "Match in progress. Settings unlock when it ends.";
+        if (
+          remoteState &&
+          ($("padSettingsModal").hidden ||
+            (document.activeElement !== $("padMode") &&
+              document.activeElement !== $("padDuration")))
+        ) {
+          if (VALID_MODES.includes(remoteState.mode)) {
+            $("padMode").value = remoteState.mode;
+          }
+          syncDurationSelect(
+            $("padDuration"),
+            $("padMode").value,
+            remoteState.duration,
+          );
+        }
+      }
       if (!remoteState) return;
       $("remoteBlue").textContent = remoteState.blue;
       $("remoteOrange").textContent = remoteState.orange;
@@ -323,6 +389,8 @@ function startBrowserGame() {
       if (message.type === "action") {
         if (message.action === "start") startMatch();
         if (message.action === "pause") togglePause();
+        if (message.action === "settings")
+          applyRemoteSettings(message.mode, message.duration);
       }
     }
     connection();
@@ -576,6 +644,24 @@ function startBrowserGame() {
               },
               true,
             );
+          } else if (data.type === "action" && data.action === "settings") {
+            const fields = {};
+            if (VALID_MODES.includes(data.mode)) fields.mode = data.mode;
+            const d = Number(data.duration);
+            if ([60, 90, 180, 300, 600, 900].includes(d)) fields.duration = d;
+            if (Object.keys(fields).length) {
+              receive(
+                {
+                  type: "action",
+                  id: peerId,
+                  role: "controller",
+                  slot: peerSlot,
+                  action: "settings",
+                  ...fields,
+                },
+                true,
+              );
+            }
           } else if (data.type === "hello") {
             receive({ type: "hello", id: peerId, role: "controller", slot: peerSlot }, true);
           } else if (data.type === "bye") {
@@ -983,6 +1069,8 @@ function startBrowserGame() {
       post("state", {
         state: {
           phase,
+          mode: matchMode,
+          duration: Number($("duration").value) || 90,
           blue,
           orange,
           time,
@@ -1080,6 +1168,31 @@ function startBrowserGame() {
         : "BLUE / YOU";
     }
   }
+  function applyRemoteSettings(newMode, newDuration) {
+    if (isPad || !["ready", "over"].includes(phase)) return;
+    let changed = false;
+    if (VALID_MODES.includes(newMode) && $("mode").value !== newMode) {
+      $("mode").value = newMode;
+      matchMode = newMode;
+      changed = true;
+    }
+    const modeNow = $("mode").value;
+    const prevDur = Number($("duration").value);
+    const nextDur = syncDurationSelect(
+      $("duration"),
+      modeNow,
+      newDuration !== undefined ? newDuration : prevDur,
+    );
+    if (nextDur !== prevDur) changed = true;
+    if (!changed) return;
+    if (phase === "ready") time = nextDur;
+    updateModeLabels();
+    resetPitch();
+    hud();
+    if (typeof syncQrLayout === "function") syncQrLayout();
+    connection();
+    sendState();
+  }
   function startMatch() {
     if (isPad) return;
     if (phase === "paused") {
@@ -1089,7 +1202,7 @@ function startBrowserGame() {
     if (!["ready", "over"].includes(phase)) return;
     matchMode = $("mode").value;
     difficulty = $("difficulty").value;
-    time = Number($("duration").value) || 90;
+    time = syncDurationSelect($("duration"), matchMode);
     caps = 0;
     blue = orange = 0;
     overtime = false;
@@ -1850,11 +1963,97 @@ function startBrowserGame() {
     }
     syncFullscreen();
   }
+  function setPadSettingsOpen(open) {
+    const modal = $("padSettingsModal");
+    if (!modal) return;
+    modal.hidden = !open;
+    $("padSettingsBackdrop").hidden = !open;
+    $("padSettingsBtn").setAttribute("aria-expanded", String(open));
+    $("padSettingsBtn").classList.toggle("active", open);
+    if (open) {
+      if (remoteState?.mode && VALID_MODES.includes(remoteState.mode)) {
+        $("padMode").value = remoteState.mode;
+      }
+      syncDurationSelect(
+        $("padDuration"),
+        $("padMode").value,
+        remoteState?.duration,
+      );
+    }
+  }
+  function isPadFullscreenActive() {
+    return (
+      document.fullscreenElement === document.documentElement ||
+      document.webkitFullscreenElement === document.documentElement ||
+      document.documentElement.classList.contains("pad-fullscreen")
+    );
+  }
+  function syncPadFullscreen() {
+    const active = isPadFullscreenActive();
+    $("padFullscreen").setAttribute("aria-pressed", String(active));
+    $("padFsExpand").hidden = active;
+    $("padFsCompress").hidden = !active;
+    document.documentElement.classList.toggle("pad-fullscreen", active);
+  }
+  async function togglePadFullscreen() {
+    if (!isPad) return;
+    const root = document.documentElement;
+    try {
+      if (
+        document.fullscreenElement === root ||
+        document.webkitFullscreenElement === root
+      ) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } else if (root.classList.contains("pad-fullscreen")) {
+        root.classList.remove("pad-fullscreen");
+      } else if (root.requestFullscreen) {
+        await root.requestFullscreen();
+      } else if (root.webkitRequestFullscreen) {
+        root.webkitRequestFullscreen();
+      } else {
+        root.classList.add("pad-fullscreen");
+      }
+    } catch {
+      root.classList.toggle("pad-fullscreen");
+    }
+    syncPadFullscreen();
+  }
   if (isPad) {
     $("controller").hidden = false;
     if (phoneTicket) setupThumbstick();
     $("padTeam").textContent = SLOT_LABEL[slot] || slot.toUpperCase() + " TEAM";
     if (slotTeam(slot) === "orange") $("padTeam").style.color = "#ff9a51";
+    syncDurationSelect($("padDuration"), "bot", 90);
+    $("padFullscreen").onclick = togglePadFullscreen;
+    for (const ev of ["fullscreenchange", "webkitfullscreenchange"])
+      document.addEventListener(ev, syncPadFullscreen);
+    $("padSettingsBtn").onclick = () =>
+      setPadSettingsOpen($("padSettingsModal").hidden);
+    $("closePadSettings").onclick = () => setPadSettingsOpen(false);
+    $("donePadSettings").onclick = () => setPadSettingsOpen(false);
+    $("padSettingsBackdrop").onclick = () => setPadSettingsOpen(false);
+    $("padMode").onchange = () => {
+      const nextMode = $("padMode").value;
+      const nextDur = syncDurationSelect(
+        $("padDuration"),
+        nextMode,
+        $("padDuration").value,
+      );
+      post("action", { action: "settings", mode: nextMode, duration: nextDur });
+    };
+    $("padDuration").onchange = () => {
+      const nextDur = sanitizeDuration(
+        $("padMode").value,
+        $("padDuration").value,
+      );
+      $("padDuration").value = String(nextDur);
+      post("action", {
+        action: "settings",
+        mode: $("padMode").value,
+        duration: nextDur,
+      });
+    };
     document.querySelectorAll("[data-control]").forEach((b) => {
       b.addEventListener("pointerdown", (e) => {
         e.preventDefault();
@@ -1889,15 +2088,24 @@ function startBrowserGame() {
     renderRecord();
     $("start").onclick = startMatch;
     $("pause").onclick = togglePause;
+    syncDurationSelect($("duration"), matchMode, 90);
     $("mode").onchange = () => {
+      const nextMode = $("mode").value;
+      const nextDur = syncDurationSelect(
+        $("duration"),
+        nextMode,
+        $("duration").value,
+      );
       if (phase === "ready" || phase === "over") {
-        matchMode = $("mode").value;
+        matchMode = nextMode;
+        if (phase === "ready") time = nextDur;
         updateModeLabels();
         resetPitch();
         hud();
       }
       if (typeof syncQrLayout === "function") syncQrLayout();
       connection();
+      sendState();
     };
     $("copy1").onclick = async () => {
       try {
@@ -1922,9 +2130,11 @@ function startBrowserGame() {
     };
     $("duration").onchange = () => {
       if (phase === "ready") {
-        time = Number($("duration").value);
+        time = sanitizeDuration(matchMode, $("duration").value);
+        $("duration").value = String(time);
         hud();
       }
+      sendState();
     };
     requestAnimationFrame(frame);
   }
@@ -2195,11 +2405,26 @@ function startLanHost() {
       return;
     }
     const from = { id, role: "controller", slot: role };
+    const validModes = ["bot", "local", "bot2v2", "local2v2"];
+    const validDurations = [60, 90, 180, 300, 600, 900];
     if (
       message.type === "action" &&
       ["start", "pause"].includes(message.action)
     ) {
       deliver("game", { ...from, type: "action", action: message.action });
+    } else if (message.type === "action" && message.action === "settings") {
+      const fields = {};
+      if (validModes.includes(message.mode)) fields.mode = message.mode;
+      const d = Number(message.duration);
+      if (validDurations.includes(d)) fields.duration = d;
+      if (Object.keys(fields).length) {
+        deliver("game", {
+          ...from,
+          type: "action",
+          action: "settings",
+          ...fields,
+        });
+      }
     } else if (message.type === "input" && message.input) {
       const input = {};
       for (const k of ["up", "down", "left", "right", "boost", "dash"])

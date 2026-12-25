@@ -287,6 +287,7 @@
               <option value="60">60 seconds</option>
               <option value="90" selected>90 seconds</option>
               <option value="180">3 minutes</option>
+              <option value="300">5 minutes</option>
             </select>
             <p id="setupHint" class="hint">
               Change settings before kickoff or after a match.
@@ -322,7 +323,80 @@
       <h1 class="browser-pad-heading">Arena <em>controller</em></h1>
       <section class="panel pad" aria-label="Arena controller">
         <div class="padhead">
-          <span id="padTeam">BLUE TEAM</span><b id="remotePhase">OFFLINE</b>
+          <span id="padTeam">BLUE TEAM</span>
+          <div class="padhead-right">
+            <b id="remotePhase">OFFLINE</b>
+            <button
+              id="padSettingsBtn"
+              class="icon-btn pad-icon-btn"
+              type="button"
+              aria-label="Match settings"
+              aria-controls="padSettingsModal"
+              aria-expanded="false"
+              title="Match settings"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="3" />
+                <path
+                  d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+                />
+              </svg>
+            </button>
+            <button
+              id="padFullscreen"
+              class="icon-btn pad-icon-btn"
+              type="button"
+              aria-label="Toggle fullscreen"
+              aria-pressed="false"
+              title="Toggle fullscreen"
+            >
+              <svg
+                id="padFsExpand"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+                <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+                <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+                <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+              </svg>
+              <svg
+                id="padFsCompress"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                hidden
+              >
+                <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+                <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+                <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+                <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+              </svg>
+            </button>
+          </div>
         </div>
         <div class="remote-overview">
           <div class="remotehud">
@@ -414,6 +488,51 @@
         <p id="keyboardControlHint" class="hint">
           Hold controls together. Keyboard: WASD, Space, Shift.
         </p>
+      </section>
+      <div id="padSettingsBackdrop" class="drawer-backdrop" hidden></div>
+      <section
+        id="padSettingsModal"
+        class="panel pad-settings"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Controller match settings"
+        hidden
+      >
+        <div class="drawer-head">
+          <span>MATCH SETTINGS</span>
+          <button
+            id="closePadSettings"
+            class="icon-btn"
+            type="button"
+            aria-label="Close match settings"
+          >
+            ×
+          </button>
+        </div>
+        <div class="pad-settings-body">
+          <label for="padMode">Game mode</label>
+          <select id="padMode">
+            <option value="bot">1 vs 1 • Computer rival</option>
+            <option value="local">1 vs 1 • Local controllers</option>
+            <option value="bot2v2">2 vs 2 • Bot match (bigger arena)</option>
+            <option value="local2v2">
+              2 vs 2 • Local / phones (bigger arena)
+            </option>
+          </select>
+          <label for="padDuration">Match duration</label>
+          <select id="padDuration">
+            <option value="60">60 seconds</option>
+            <option value="90" selected>90 seconds</option>
+            <option value="180">3 minutes</option>
+            <option value="300">5 minutes</option>
+          </select>
+          <p id="padSettingsHint" class="hint">
+            Connect to the arena to change match settings.
+          </p>
+          <button id="donePadSettings" class="primary" type="button">
+            Done
+          </button>
+        </div>
       </section>
       <a class="back" href="index.html">← Open arena</a>
     </main>
