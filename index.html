@@ -62,11 +62,6 @@
             roof for your car.
           </p>
         </div>
-        <div class="actions">
-          <button id="openQr" class="primary">📱 Phone QR</button
-          ><button id="open1">Blue controller ↗</button
-          ><button id="open2">Orange controller ↗</button>
-        </div>
       </div>
       <div class="layout">
         <section class="panel gamepanel">
@@ -185,34 +180,8 @@
               ×
             </button>
           </div>
-          <section class="panel side">
-            <p class="eyebrow">01 / MATCH SETUP</p>
-            <h2>Choose your rival</h2>
-            <label for="mode">Game mode</label
-            ><select id="mode">
-              <option value="bot">1 vs 1 • Computer rival</option>
-              <option value="local">1 vs 1 • Local controllers</option>
-              <option value="bot2v2">2 vs 2 • Bot match (bigger arena)</option>
-              <option value="local2v2">
-                2 vs 2 • Local / phones (bigger arena)
-              </option></select
-            ><label for="difficulty">Bot difficulty</label
-            ><select id="difficulty">
-              <option value="rookie">Rookie</option>
-              <option value="pro" selected>Pro</option>
-              <option value="elite">Elite</option></select
-            ><label for="duration">Match duration</label
-            ><select id="duration">
-              <option value="60">60 seconds</option>
-              <option value="90" selected>90 seconds</option>
-              <option value="180">3 minutes</option>
-            </select>
-            <p id="setupHint" class="hint">
-              Change settings before kickoff or after a match.
-            </p>
-          </section>
           <section id="connectSection" class="panel side">
-            <p class="eyebrow">02 / CONNECT</p>
+            <p class="eyebrow">01 / CONNECT</p>
             <h2>Play from your phone</h2>
             <p id="pairHint" class="hint" role="status">
               For phone play, run <code>node script.js</code> and open
@@ -263,6 +232,32 @@
             <div class="peer" data-p2="true" hidden>
               <i id="orange2Dot"></i> Orange P2 <b id="orange2Conn">Offline</b>
             </div>
+          </section>
+          <section class="panel side">
+            <p class="eyebrow">02 / MATCH SETUP</p>
+            <h2>Choose your rival</h2>
+            <label for="mode">Game mode</label
+            ><select id="mode">
+              <option value="bot">1 vs 1 • Computer rival</option>
+              <option value="local">1 vs 1 • Local controllers</option>
+              <option value="bot2v2">2 vs 2 • Bot match (bigger arena)</option>
+              <option value="local2v2">
+                2 vs 2 • Local / phones (bigger arena)
+              </option></select
+            ><label for="difficulty">Bot difficulty</label
+            ><select id="difficulty">
+              <option value="rookie">Rookie</option>
+              <option value="pro" selected>Pro</option>
+              <option value="elite">Elite</option></select
+            ><label for="duration">Match duration</label
+            ><select id="duration">
+              <option value="60">60 seconds</option>
+              <option value="90" selected>90 seconds</option>
+              <option value="180">3 minutes</option>
+            </select>
+            <p id="setupHint" class="hint">
+              Change settings before kickoff or after a match.
+            </p>
           </section>
           <section class="panel side">
             <p class="eyebrow">03 / CONTROLS</p>

@@ -1422,6 +1422,7 @@ function startBrowserGame() {
     drawer.setAttribute("aria-hidden", String(!open));
     drawer.inert = !open;
     $("drawerBackdrop").hidden = !open;
+    document.body.classList.toggle("drawer-open", open);
     $("settingsBtn").setAttribute("aria-expanded", String(open));
     $("settingsBtn").classList.toggle("active", open);
   }
@@ -1497,12 +1498,6 @@ function startBrowserGame() {
     renderRecord();
     $("start").onclick = startMatch;
     $("pause").onclick = togglePause;
-    $("openQr").onclick = () => {
-      setSettingsOpen(true);
-      $("connectSection").scrollIntoView({ behavior: "smooth", block: "start" });
-    };
-    $("open1").onclick = () => openController("blue");
-    $("open2").onclick = () => openController("orange");
     $("mode").onchange = () => {
       if (phase === "ready" || phase === "over") {
         matchMode = $("mode").value;
@@ -1544,11 +1539,21 @@ function startBrowserGame() {
   }
   let syncQrLayout = null;
   async function setupPhonePairing() {
-    if (location.hostname !== "127.0.0.1" || location.protocol !== "http:")
+    if (
+      !["127.0.0.1", "localhost"].includes(location.hostname) ||
+      location.protocol !== "http:"
+    ) {
+      $("pairHint").textContent =
+        "To show phone QR codes, run node script.js (or npm start) and open http://127.0.0.1:8000 on this Mac.";
       return;
+    }
     try {
       const response = await fetch("/pairing");
-      if (!response.ok) return;
+      if (!response.ok) {
+        $("pairHint").textContent =
+          "Phone QR server not running here. Stop any static server and run node script.js (or npm start), then open http://127.0.0.1:8000.";
+        return;
+      }
       const { host, options } = await response.json();
       const network = $("pairNetwork");
       const team = $("pairTeam");
@@ -1561,7 +1566,7 @@ function startBrowserGame() {
         );
       }
       $("networkChoices").hidden = options.length < 2;
-      const selected = () => options[network.selectedIndex][team.value];
+      const selected = () => options[network.selectedIndex]?.[team.value];
       function renderQrGrid() {
         grid.replaceChildren();
         const opt = options[network.selectedIndex];
@@ -1602,11 +1607,16 @@ function startBrowserGame() {
           : "Show all 4 QR codes (2v2)";
       };
       toggleBtn.onclick = () => syncQrLayout(!showAll);
-      if (options.length) updateQr();
+      if (options.length) {
+        updateQr();
+        $("phonePairing").hidden = false;
+      }
       syncQrLayout();
       network.onchange = team.onchange = updateQr;
       $("copyPhone").onclick = async () => {
-        const { url } = selected();
+        const current = selected();
+        if (!current) return;
+        const { url } = current;
         try {
           await navigator.clipboard.writeText(url);
           $("copyNotice").textContent = "Phone link copied.";
@@ -1615,18 +1625,20 @@ function startBrowserGame() {
         }
       };
       connectNetwork(host, (status) => {
-        $("phonePairing").hidden = status !== "open" || !options.length;
+        if (status === "duplicate") $("phonePairing").hidden = true;
+        else if (options.length) $("phonePairing").hidden = false;
         $("pairHint").textContent =
           status === "duplicate"
             ? "Phone play is active in another arena tab. Close that tab and reload here."
             : status === "closed"
-              ? "Phone connection lost. If you restarted the server, reload the arena for a new code."
+              ? "Live phone link lost. Make sure node script.js is running and reload this page for fresh QR codes."
               : options.length
                 ? "Connect devices to the same Wi-Fi. Scan a slot's QR code with your phone camera."
                 : "Connect this Mac to Wi-Fi and reload to generate a QR code.";
       });
     } catch {
-      // The arena can also run on ordinary static hosting for same-browser play.
+      $("pairHint").textContent =
+        "Could not load phone QR codes. Run node script.js (or npm start) and open http://127.0.0.1:8000.";
     }
   }
 
@@ -1740,8 +1752,9 @@ function startLanHost() {
     try {
       const url = new URL(req.url, base);
       const local =
-        req.socket.remoteAddress === "127.0.0.1" &&
-        url.hostname === "127.0.0.1";
+        ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
+          req.socket.remoteAddress,
+        ) && ["127.0.0.1", "localhost"].includes(url.hostname);
       const asset = url.pathname === "/" ? "/index.html" : url.pathname;
       if (req.method === "GET" && assets.has(asset)) {
         res

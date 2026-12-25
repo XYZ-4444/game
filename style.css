@@ -373,17 +373,22 @@ canvas {
   backdrop-filter: blur(3px);
   z-index: 90;
 }
+body.drawer-open {
+  overflow: hidden;
+}
 aside.settings-drawer {
   position: fixed;
   top: 0;
   right: 0;
   bottom: 0;
-  width: min(340px, 92vw);
+  width: min(360px, 92vw);
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 0 14px 20px;
+  padding: 0 14px 28px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   background: linear-gradient(180deg, #0f1a2d, #09111f);
   border-left: 1px solid #2b3f5d;
   box-shadow: -16px 0 44px #0009;
@@ -394,6 +399,10 @@ aside.settings-drawer {
     visibility 0.24s;
   z-index: 100;
 }
+aside.settings-drawer > .panel.side {
+  flex: none;
+  scroll-margin-top: 72px;
+}
 aside.settings-drawer.open {
   transform: translateX(0);
   visibility: visible;
@@ -402,10 +411,12 @@ aside.settings-drawer.open {
   position: sticky;
   top: 0;
   z-index: 2;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 2px 12px;
+  margin: 0 -14px;
+  padding: 16px 16px 12px;
   background: #0f1a2de8;
   backdrop-filter: blur(6px);
   border-bottom: 1px solid #24334b;

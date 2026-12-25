@@ -2,6 +2,6 @@
   "name": "dualplay-turbo-arena",
   "version": "2.3.0",
   "private": true,
-  "scripts": { "start": "node server.js" },
+  "scripts": { "start": "node script.js" },
   "engines": { "node": ">=18" }
 }
