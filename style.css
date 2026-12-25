@@ -104,7 +104,25 @@ em {
 .header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+}
+.qr-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--cyan);
+  background: #12293e;
+  border: 1px solid #2b6480;
+  white-space: nowrap;
+}
+.qr-quick-btn:hover:not(:disabled) {
+  background: #193a56;
+  border-color: var(--cyan);
 }
 .icon-btn {
   display: inline-grid;
@@ -660,6 +678,12 @@ footer {
   .logo {
     font-size: 19px;
   }
+  .qr-quick-btn span {
+    display: none;
+  }
+  .qr-quick-btn {
+    padding: 0 9px;
+  }
   .layout {
     gap: 12px;
   }
@@ -730,8 +754,9 @@ footer {
 #phoneQr {
   display: block;
   margin: 10px auto;
-  width: min(208px, 100%);
+  width: min(216px, 100%);
   height: auto;
+  padding: 6px;
   border-radius: 12px;
   background: #fff;
 }
@@ -758,9 +783,10 @@ footer {
 }
 .qr-card img {
   width: 100%;
-  max-width: 118px;
+  max-width: 124px;
   aspect-ratio: 1;
   height: auto;
+  padding: 4px;
   border-radius: 8px;
   background: #fff;
   display: block;

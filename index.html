@@ -9,6 +9,7 @@
     <meta name="theme-color" content="#080e1c" />
     <title>Pitstop Soda | Cap Cup</title>
     <link rel="stylesheet" href="style.css" />
+    <script src="vendor/qrcode.js" defer></script>
     <script src="script.js" defer></script>
   </head>
   <body>
@@ -23,6 +24,31 @@
         <div class="status">
           <i id="dot"></i><span id="connection">Waiting for controller</span>
         </div>
+        <button
+          id="qrQuickBtn"
+          class="qr-quick-btn"
+          type="button"
+          aria-label="Connect phone with QR code"
+          hidden
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+            <path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h3v-3" />
+          </svg>
+          <span>Phone QR</span>
+        </button>
         <button
           id="settingsBtn"
           class="icon-btn"
@@ -184,8 +210,7 @@
             <p class="eyebrow">01 / CONNECT</p>
             <h2>Play from your phone</h2>
             <p id="pairHint" class="hint" role="status">
-              For phone play, run <code>node script.js</code> and open
-              <code>127.0.0.1:8000</code> on this Mac.
+              Preparing phone QR code…
             </p>
             <div id="phonePairing" hidden>
               <div id="networkChoices" hidden>
@@ -218,6 +243,14 @@
                 Show all 4 QR codes (2v2)
               </button>
             </div>
+            <button
+              id="pairRetry"
+              type="button"
+              class="qr-toggle"
+              hidden
+            >
+              Reconnect phone QR
+            </button>
             <button id="copy1">Copy browser-tab controller link</button>
             <p id="copyNotice" class="hint" role="status"></p>
             <div class="peer">
@@ -371,7 +404,8 @@
         </div>
         <div class="actions">
           <button id="remoteStart" class="primary">Kick off / rematch</button
-          ><button id="remotePause">Pause / resume</button>
+          ><button id="remotePause">Pause / resume</button
+          ><button id="remoteReconnect" type="button" hidden>Reconnect</button>
         </div>
         <p id="phoneControlHint" class="hint" hidden>
           Push the stick where you want the car to go. Hold Boost or tap Dash

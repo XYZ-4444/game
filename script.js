@@ -19,9 +19,21 @@ function startBrowserGame() {
   const slotTeam = (s) => (s.startsWith("orange") ? "orange" : "blue");
   const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
   const isLocalMode = (m) => m === "local" || m === "local2v2";
-  const phoneSlot = ALL_SLOTS.find((s) => fragment.has(HASH_KEYS[s]));
-  const phoneTicket = phoneSlot ? fragment.get(HASH_KEYS[phoneSlot]) : null;
-  const isPad = !!phoneTicket || params.get("mode") === "controller";
+  const onlineRoom = fragment.get("p");
+  const onlineTicket = fragment.get("k");
+  const isOnlinePad = !!(onlineRoom && onlineTicket);
+  const phoneSlot =
+    ALL_SLOTS.find((s) => fragment.has(HASH_KEYS[s])) ||
+    (isOnlinePad && ALL_SLOTS.includes(params.get("team"))
+      ? params.get("team")
+      : null);
+  const phoneTicket = isOnlinePad
+    ? onlineTicket
+    : phoneSlot
+      ? fragment.get(HASH_KEYS[phoneSlot])
+      : null;
+  const isPad =
+    isOnlinePad || !!phoneTicket || params.get("mode") === "controller";
   const slot =
     phoneSlot ||
     (ALL_SLOTS.includes(params.get("team")) ? params.get("team") : "blue");
@@ -383,6 +395,380 @@ function startBrowserGame() {
       connection();
       onStatus("closed");
     };
+  }
+
+  const ICE_SERVERS = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" },
+  ];
+  let peerJsLoadPromise = null;
+
+  function makeToken(len = 10) {
+    const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+    const bytes = new Uint8Array(len);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+  }
+
+  function sanitizeInput(raw) {
+    if (!raw || typeof raw !== "object") return blank();
+    const out = {};
+    for (const k of keys) out[k] = raw[k] === true;
+    for (const k of ["stickX", "stickY"]) {
+      const n = raw[k];
+      out[k] = Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0;
+    }
+    return out;
+  }
+
+  function qrDataUrl(text) {
+    if (typeof window.qrSvg !== "function")
+      throw new Error("QR generator unavailable");
+    return (
+      "data:image/svg+xml;charset=utf-8," +
+      encodeURIComponent(window.qrSvg(text))
+    );
+  }
+
+  function loadPeerJs() {
+    if (window.Peer) return Promise.resolve(window.Peer);
+    if (peerJsLoadPromise) return peerJsLoadPromise;
+    const sources = [
+      "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js",
+      "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js",
+    ];
+    peerJsLoadPromise = new Promise((resolve, reject) => {
+      let i = 0;
+      function tryNext() {
+        if (window.Peer) {
+          resolve(window.Peer);
+          return;
+        }
+        if (i >= sources.length) {
+          peerJsLoadPromise = null;
+          reject(new Error("Could not load PeerJS"));
+          return;
+        }
+        const script = document.createElement("script");
+        script.src = sources[i++];
+        script.async = true;
+        script.crossOrigin = "anonymous";
+        script.onload = () => {
+          if (window.Peer) resolve(window.Peer);
+          else tryNext();
+        };
+        script.onerror = () => {
+          script.remove();
+          tryNext();
+        };
+        document.head.append(script);
+      }
+      tryNext();
+    });
+    return peerJsLoadPromise;
+  }
+
+  function connectOnlineHost(roomId, slotTickets, onStatus = () => {}) {
+    const slotConns = new Map();
+    let peer = null;
+    let closed = false;
+    let retriedId = false;
+
+    const sendAll = (message) => {
+      for (const entry of slotConns.values()) {
+        if (entry.conn.open) {
+          try {
+            entry.conn.send(message);
+          } catch {}
+        }
+      }
+    };
+
+    const closeAll = () => {
+      closed = true;
+      for (const entry of slotConns.values()) {
+        try {
+          entry.conn.close();
+        } catch {}
+      }
+      slotConns.clear();
+      try {
+        peer?.destroy();
+      } catch {}
+      peer = null;
+    };
+
+    socket = {
+      close: closeAll,
+      send(message) {
+        if (closed || !message || message.type !== "state") return;
+        sendAll({ type: "state", id: "arena", role: "game", state: message.state });
+      },
+    };
+
+    function boot(currentRoomId) {
+      if (closed) return;
+      peer = new window.Peer(currentRoomId, {
+        debug: 0,
+        config: { iceServers: ICE_SERVERS },
+      });
+      peer.on("open", () => {
+        onStatus("open", currentRoomId);
+      });
+      peer.on("connection", (conn) => {
+        const meta = conn.metadata || {};
+        const peerSlot = meta.slot;
+        const ticket = meta.ticket;
+        if (!ALL_SLOTS.includes(peerSlot) || ticket !== slotTickets[peerSlot]) {
+          conn.on("open", () => conn.close());
+          return;
+        }
+        const peerId = "rtc-" + makeToken(8);
+        const existing = slotConns.get(peerSlot);
+        if (existing && existing.conn.open && existing.conn !== conn) {
+          conn.on("open", () => {
+            try {
+              conn.send({ type: "occupied" });
+            } catch {}
+            setTimeout(() => {
+              try {
+                conn.close();
+              } catch {}
+            }, 80);
+          });
+          return;
+        }
+        slotConns.set(peerSlot, { conn, id: peerId });
+        const drop = () => {
+          if (slotConns.get(peerSlot)?.conn !== conn) return;
+          slotConns.delete(peerSlot);
+          receive({ type: "bye", id: peerId, role: "controller", slot: peerSlot }, true);
+        };
+        conn.on("open", () => {
+          receive({ type: "hello", id: peerId, role: "controller", slot: peerSlot }, true);
+          sendState();
+        });
+        conn.on("data", (data) => {
+          if (!data || typeof data !== "object") return;
+          if (data.type === "input" && data.input) {
+            receive(
+              {
+                type: "input",
+                id: peerId,
+                role: "controller",
+                slot: peerSlot,
+                input: sanitizeInput(data.input),
+              },
+              true,
+            );
+          } else if (
+            data.type === "action" &&
+            ["start", "pause"].includes(data.action)
+          ) {
+            receive(
+              {
+                type: "action",
+                id: peerId,
+                role: "controller",
+                slot: peerSlot,
+                action: data.action,
+              },
+              true,
+            );
+          } else if (data.type === "hello") {
+            receive({ type: "hello", id: peerId, role: "controller", slot: peerSlot }, true);
+          } else if (data.type === "bye") {
+            drop();
+          }
+        });
+        conn.on("close", drop);
+        conn.on("error", drop);
+      });
+      peer.on("disconnected", () => {
+        if (closed) return;
+        onStatus("reconnecting", currentRoomId);
+        setTimeout(() => {
+          if (!closed && peer && !peer.destroyed && peer.disconnected) {
+            try {
+              peer.reconnect();
+            } catch {}
+          }
+        }, 1200);
+      });
+      peer.on("error", (err) => {
+        if (closed) return;
+        if (err?.type === "unavailable-id" && !retriedId) {
+          retriedId = true;
+          try {
+            peer.destroy();
+          } catch {}
+          const freshId = "ps-" + makeToken(10);
+          onStatus("new-room", freshId);
+          boot(freshId);
+          return;
+        }
+        onStatus("error", err?.message || "Connection error");
+      });
+    }
+
+    boot(roomId);
+  }
+
+  function connectOnlinePad(roomId, slotName, ticket) {
+    let peer = null;
+    let conn = null;
+    let closed = false;
+    let occupied = false;
+    let retryTimer = null;
+    let retries = 0;
+
+    const hintEl = $("phoneControlHint");
+    const retryBtn = $("remoteReconnect");
+
+    function setPadHint(text, showRetry = false) {
+      if (hintEl) hintEl.textContent = text;
+      if (retryBtn) retryBtn.hidden = !showRetry;
+    }
+
+    function sendMsg(message) {
+      if (!conn || !conn.open) return;
+      try {
+        conn.send(message);
+      } catch {}
+    }
+
+    function scheduleRetry() {
+      if (closed || leaving || occupied || retries >= 3) return;
+      clearTimeout(retryTimer);
+      retries++;
+      retryTimer = setTimeout(() => {
+        if (!closed && !leaving && !occupied) openPeer();
+      }, 1500 * retries);
+    }
+
+    function teardown() {
+      clearTimeout(retryTimer);
+      try {
+        conn?.close();
+      } catch {}
+      try {
+        peer?.destroy();
+      } catch {}
+      conn = null;
+      peer = null;
+    }
+
+    function openPeer() {
+      teardown();
+      setPadHint("Connecting to arena…", false);
+      loadPeerJs()
+        .then((Peer) => {
+          if (closed || leaving) return;
+          peer = new Peer({
+            debug: 0,
+            config: { iceServers: ICE_SERVERS },
+          });
+          peer.on("open", () => {
+            if (closed || leaving) return;
+            conn = peer.connect(roomId, {
+              reliable: true,
+              metadata: { slot: slotName, ticket },
+            });
+            conn.on("open", () => {
+              retries = 0;
+              occupied = false;
+              lastGame = Date.now();
+              setPadHint(
+                "Connected! Push the stick where you want the car to go. Hold Boost or tap Dash.",
+                false,
+              );
+              sendMsg({ type: "hello" });
+              sendMsg({ type: "input", input: padInput() });
+              connection();
+            });
+            conn.on("data", (data) => {
+              if (!data || typeof data !== "object") return;
+              if (data.type === "occupied") {
+                occupied = true;
+                setPadHint(
+                  "This slot already has a phone connected. Close the other phone controller and tap Reconnect.",
+                  true,
+                );
+                teardown();
+                return;
+              }
+              receive({ ...data, id: "arena", role: "game" }, true);
+            });
+            conn.on("close", () => {
+              if (closed || leaving || occupied) return;
+              lastGame = 0;
+              clearInput();
+              connection();
+              setPadHint(
+                "Connection lost. Tap Reconnect or scan the QR code again.",
+                true,
+              );
+              scheduleRetry();
+            });
+            conn.on("error", () => {
+              if (closed || leaving || occupied) return;
+              lastGame = 0;
+              clearInput();
+              connection();
+              setPadHint(
+                "Could not reach the arena. Make sure the desktop game tab is open, then tap Reconnect.",
+                true,
+              );
+              scheduleRetry();
+            });
+          });
+          peer.on("error", (err) => {
+            if (closed || leaving || occupied) return;
+            lastGame = 0;
+            connection();
+            const msg =
+              err?.type === "peer-unavailable"
+                ? "Arena not found. Check that the desktop tab is still open or scan the new QR code."
+                : "Connection error. Check your internet and tap Reconnect.";
+            setPadHint(msg, true);
+            scheduleRetry();
+          });
+        })
+        .catch(() => {
+          setPadHint(
+            "Could not load connection module. Check your internet and tap Reconnect.",
+            true,
+          );
+        });
+    }
+
+    socket = {
+      close() {
+        closed = true;
+        teardown();
+      },
+      send(message) {
+        sendMsg(message);
+      },
+    };
+
+    if (retryBtn) {
+      retryBtn.onclick = () => {
+        retries = 0;
+        occupied = false;
+        openPeer();
+      };
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && !closed && !occupied && (!conn || !conn.open)) {
+        retries = 0;
+        openPeer();
+      }
+    });
+
+    openPeer();
   }
   function getInput(team) {
     const input = keyboard(team);
@@ -1488,6 +1874,11 @@ function startBrowserGame() {
   } else {
     $("game").hidden = false;
     $("settingsBtn").hidden = false;
+    $("qrQuickBtn").hidden = false;
+    $("qrQuickBtn").onclick = () => {
+      setSettingsOpen(true);
+      $("connectSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
     $("settingsBtn").onclick = () =>
       setSettingsOpen(!$("settingsDrawer").classList.contains("open"));
     $("closeSettings").onclick = () => setSettingsOpen(false);
@@ -1538,111 +1929,186 @@ function startBrowserGame() {
     requestAnimationFrame(frame);
   }
   let syncQrLayout = null;
-  async function setupPhonePairing() {
-    if (
-      !["127.0.0.1", "localhost"].includes(location.hostname) ||
-      location.protocol !== "http:"
-    ) {
-      $("pairHint").textContent =
-        "To show phone QR codes, run node script.js (or npm start) and open http://127.0.0.1:8000 on this Mac.";
-      return;
+  function renderPairingUi(options) {
+    const network = $("pairNetwork");
+    const team = $("pairTeam");
+    const grid = $("qrGrid");
+    const toggleBtn = $("allQrToggle");
+    let showAll = is2v2Mode($("mode").value);
+    network.replaceChildren();
+    for (const option of options) {
+      network.add(
+        new Option(
+          option.ip + (option.name ? " (" + option.name + ")" : ""),
+          option.ip,
+        ),
+      );
     }
-    try {
-      const response = await fetch("/pairing");
-      if (!response.ok) {
-        $("pairHint").textContent =
-          "Phone QR server not running here. Stop any static server and run node script.js (or npm start), then open http://127.0.0.1:8000.";
-        return;
+    $("networkChoices").hidden = options.length < 2;
+    const selected = () => options[network.selectedIndex]?.[team.value];
+    function renderQrGrid() {
+      grid.replaceChildren();
+      const opt = options[network.selectedIndex];
+      if (!opt) return;
+      for (const s of ALL_SLOTS) {
+        if (!opt[s]) continue;
+        const card = document.createElement("div");
+        card.className = "qr-card qr-" + slotTeam(s);
+        const head = document.createElement("div");
+        head.className = "qr-card-head";
+        const dot = document.createElement("i");
+        dot.id = "qrDot-" + s;
+        dot.classList.toggle("online", live(s));
+        const txt = document.createElement("span");
+        txt.textContent = SLOT_LABEL[s];
+        head.append(dot, txt);
+        const img = document.createElement("img");
+        img.src = opt[s].qr;
+        img.alt = SLOT_LABEL[s] + " phone QR code";
+        card.append(head, img);
+        grid.append(card);
       }
-      const { host, options } = await response.json();
-      const network = $("pairNetwork");
-      const team = $("pairTeam");
-      const grid = $("qrGrid");
-      const toggleBtn = $("allQrToggle");
-      let showAll = is2v2Mode($("mode").value);
-      for (const option of options) {
-        network.add(
-          new Option(option.ip + " (" + option.name + ")", option.ip),
-        );
-      }
-      $("networkChoices").hidden = options.length < 2;
-      const selected = () => options[network.selectedIndex]?.[team.value];
-      function renderQrGrid() {
-        grid.replaceChildren();
-        const opt = options[network.selectedIndex];
-        if (!opt) return;
-        for (const s of ALL_SLOTS) {
-          if (!opt[s]) continue;
-          const card = document.createElement("div");
-          card.className = "qr-card qr-" + slotTeam(s);
-          const head = document.createElement("div");
-          head.className = "qr-card-head";
-          const dot = document.createElement("i");
-          dot.id = "qrDot-" + s;
-          dot.classList.toggle("online", live(s));
-          const txt = document.createElement("span");
-          txt.textContent = SLOT_LABEL[s];
-          head.append(dot, txt);
-          const img = document.createElement("img");
-          img.src = opt[s].qr;
-          img.alt = SLOT_LABEL[s] + " phone QR code";
-          card.append(head, img);
-          grid.append(card);
-        }
-      }
-      function updateQr() {
-        const current = selected();
-        if (current) $("phoneQr").src = current.qr;
-        renderQrGrid();
-        $("copyNotice").textContent = "";
-      }
-      syncQrLayout = (forceAll) => {
-        if (typeof forceAll === "boolean") showAll = forceAll;
-        else if (is2v2Mode($("mode").value)) showAll = true;
-        $("singleQrWrap").hidden = showAll;
-        grid.hidden = !showAll;
-        toggleBtn.setAttribute("aria-pressed", String(showAll));
-        toggleBtn.textContent = showAll
-          ? "Show single large QR"
-          : "Show all 4 QR codes (2v2)";
-      };
-      toggleBtn.onclick = () => syncQrLayout(!showAll);
-      if (options.length) {
-        updateQr();
-        $("phonePairing").hidden = false;
-      }
-      syncQrLayout();
-      network.onchange = team.onchange = updateQr;
-      $("copyPhone").onclick = async () => {
-        const current = selected();
-        if (!current) return;
-        const { url } = current;
-        try {
-          await navigator.clipboard.writeText(url);
-          $("copyNotice").textContent = "Phone link copied.";
-        } catch {
-          $("copyNotice").textContent = url;
-        }
-      };
-      connectNetwork(host, (status) => {
-        if (status === "duplicate") $("phonePairing").hidden = true;
-        else if (options.length) $("phonePairing").hidden = false;
-        $("pairHint").textContent =
-          status === "duplicate"
-            ? "Phone play is active in another arena tab. Close that tab and reload here."
-            : status === "closed"
-              ? "Live phone link lost. Make sure node script.js is running and reload this page for fresh QR codes."
-              : options.length
-                ? "Connect devices to the same Wi-Fi. Scan a slot's QR code with your phone camera."
-                : "Connect this Mac to Wi-Fi and reload to generate a QR code.";
-      });
-    } catch {
-      $("pairHint").textContent =
-        "Could not load phone QR codes. Run node script.js (or npm start) and open http://127.0.0.1:8000.";
     }
+    function updateQr() {
+      const current = selected();
+      if (current) $("phoneQr").src = current.qr;
+      renderQrGrid();
+      $("copyNotice").textContent = "";
+    }
+    syncQrLayout = (forceAll) => {
+      if (typeof forceAll === "boolean") showAll = forceAll;
+      else if (is2v2Mode($("mode").value)) showAll = true;
+      $("singleQrWrap").hidden = showAll;
+      grid.hidden = !showAll;
+      toggleBtn.setAttribute("aria-pressed", String(showAll));
+      toggleBtn.textContent = showAll
+        ? "Show single large QR"
+        : "Show all 4 QR codes (2v2)";
+    };
+    toggleBtn.onclick = () => syncQrLayout(!showAll);
+    if (options.length) {
+      updateQr();
+      $("phonePairing").hidden = false;
+    }
+    syncQrLayout();
+    network.onchange = team.onchange = updateQr;
+    $("copyPhone").onclick = async () => {
+      const current = selected();
+      if (!current) return;
+      const { url } = current;
+      try {
+        await navigator.clipboard.writeText(url);
+        $("copyNotice").textContent = "Phone link copied.";
+      } catch {
+        $("copyNotice").textContent = url;
+      }
+    };
   }
 
-  if (phoneTicket) connectNetwork(phoneTicket);
+  function buildOnlineOptions(roomId, slotTickets) {
+    const base = new URL(location.href);
+    base.search = "";
+    base.hash = "";
+    const option = { name: "", ip: location.host };
+    for (const s of ALL_SLOTS) {
+      const u = new URL(base.href);
+      u.search = "?mode=controller&team=" + s;
+      u.hash = "p=" + roomId + "&k=" + slotTickets[s];
+      option[s] = { url: u.href, qr: qrDataUrl(u.href) };
+    }
+    return [option];
+  }
+
+  async function setupOnlinePairing() {
+    const retryBtn = $("pairRetry");
+    let roomId = "ps-" + makeToken(10);
+    const slotTickets = Object.fromEntries(
+      ALL_SLOTS.map((s) => [s, makeToken(12)]),
+    );
+
+    const paintQr = () => {
+      try {
+        renderPairingUi(buildOnlineOptions(roomId, slotTickets));
+      } catch {
+        $("phonePairing").hidden = true;
+        $("pairHint").textContent = "Could not generate QR code in this browser.";
+        return false;
+      }
+      return true;
+    };
+
+    if (!paintQr()) return;
+
+    async function startHost() {
+      retryBtn.hidden = true;
+      $("pairHint").textContent = "Starting online phone pairing…";
+      socket?.close();
+      try {
+        await loadPeerJs();
+      } catch {
+        $("pairHint").textContent =
+          "Could not reach pairing service. Check your internet connection and retry.";
+        retryBtn.hidden = false;
+        return;
+      }
+      connectOnlineHost(roomId, slotTickets, (status, info) => {
+        if (status === "new-room") {
+          roomId = info;
+          paintQr();
+          $("pairHint").textContent = "Refreshing QR code…";
+        } else if (status === "open") {
+          retryBtn.hidden = true;
+          $("pairHint").textContent =
+            "Scan the QR code with your phone camera to control your car live from anywhere.";
+        } else if (status === "reconnecting") {
+          $("pairHint").textContent = "Reconnecting phone pairing link…";
+        } else if (status === "error") {
+          $("pairHint").textContent =
+            "Phone pairing link interrupted. Tap Reconnect phone QR to try again.";
+          retryBtn.hidden = false;
+        }
+      });
+    }
+
+    retryBtn.onclick = startHost;
+    startHost();
+  }
+
+  async function setupPhonePairing() {
+    if (
+      ["127.0.0.1", "localhost"].includes(location.hostname) &&
+      location.protocol === "http:"
+    ) {
+      try {
+        const response = await fetch("/pairing");
+        if (response.ok) {
+          const { host, options } = await response.json();
+          renderPairingUi(options);
+          connectNetwork(host, (status) => {
+            if (status === "duplicate") $("phonePairing").hidden = true;
+            else if (options.length) $("phonePairing").hidden = false;
+            $("pairHint").textContent =
+              status === "duplicate"
+                ? "Phone play is active in another arena tab. Close that tab and reload here."
+                : status === "closed"
+                  ? "Live phone link lost. Make sure node script.js is running and reload this page for fresh QR codes."
+                  : options.length
+                    ? "Connect devices to the same Wi-Fi. Scan a slot's QR code with your phone camera."
+                    : "Connect this Mac to Wi-Fi and reload to generate a QR code.";
+          });
+          return;
+        }
+      } catch {
+        // Fall through to online QR pairing when no local LAN server is running.
+      }
+    }
+    setupOnlinePairing();
+  }
+
+  if (phoneTicket) {
+    if (isOnlinePad) connectOnlinePad(onlineRoom, slot, phoneTicket);
+    else connectNetwork(phoneTicket);
+  }
   if (!isPad) setupPhonePairing();
   post("hello");
   connection();
@@ -1671,7 +2137,7 @@ function startLanHost() {
   );
   const streams = new Map();
   const assets = new Map(
-    ["index.html", "style.css", "script.js"].map((name) => [
+    ["index.html", "style.css", "script.js", "vendor/qrcode.js"].map((name) => [
       "/" + name,
       fs.readFileSync(path.join(__dirname, name)),
     ]),
