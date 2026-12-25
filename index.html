@@ -63,8 +63,9 @@
           </p>
         </div>
         <div class="actions">
-          <button id="open1" class="primary">Open blue controller ↗</button
-          ><button id="open2">Open orange controller ↗</button>
+          <button id="openQr" class="primary">📱 Phone QR</button
+          ><button id="open1">Blue controller ↗</button
+          ><button id="open2">Orange controller ↗</button>
         </div>
       </div>
       <div class="layout">
@@ -190,7 +191,11 @@
             <label for="mode">Game mode</label
             ><select id="mode">
               <option value="bot">1 vs 1 • Computer rival</option>
-              <option value="local">1 vs 1 • Local controllers</option></select
+              <option value="local">1 vs 1 • Local controllers</option>
+              <option value="bot2v2">2 vs 2 • Bot match (bigger arena)</option>
+              <option value="local2v2">
+                2 vs 2 • Local / phones (bigger arena)
+              </option></select
             ><label for="difficulty">Bot difficulty</label
             ><select id="difficulty">
               <option value="rookie">Rookie</option>
@@ -206,7 +211,7 @@
               Change settings before kickoff or after a match.
             </p>
           </section>
-          <section class="panel side">
+          <section id="connectSection" class="panel side">
             <p class="eyebrow">02 / CONNECT</p>
             <h2>Play from your phone</h2>
             <p id="pairHint" class="hint" role="status">
@@ -218,27 +223,45 @@
                 <label for="pairNetwork">Mac network address</label
                 ><select id="pairNetwork"></select>
               </div>
-              <label for="pairTeam">Phone controller team</label
-              ><select id="pairTeam">
-                <option value="blue">Blue / Player 1</option>
-                <option value="orange">Orange / Player 2</option>
-              </select>
-              <img
-                id="phoneQr"
-                width="208"
-                height="208"
-                alt="Scan this QR code with your phone camera to open the controller"
-              />
-              <button id="copyPhone">Copy phone link</button>
+              <div id="singleQrWrap">
+                <label for="pairTeam">Phone controller slot</label
+                ><select id="pairTeam">
+                  <option value="blue">Blue / Player 1</option>
+                  <option value="blue2">Blue / Player 2 (2v2)</option>
+                  <option value="orange">Orange / Player 1</option>
+                  <option value="orange2">Orange / Player 2 (2v2)</option>
+                </select>
+                <img
+                  id="phoneQr"
+                  width="208"
+                  height="208"
+                  alt="Scan this QR code with your phone camera to open the controller"
+                />
+                <button id="copyPhone">Copy phone link</button>
+              </div>
+              <div id="qrGrid" class="qr-grid" hidden></div>
+              <button
+                id="allQrToggle"
+                type="button"
+                class="qr-toggle"
+                aria-pressed="false"
+              >
+                Show all 4 QR codes (2v2)
+              </button>
             </div>
             <button id="copy1">Copy browser-tab controller link</button>
             <p id="copyNotice" class="hint" role="status"></p>
             <div class="peer">
-              <i id="blueDot"></i> Blue controller <b id="blueConn">Offline</b>
+              <i id="blueDot"></i> Blue P1 <b id="blueConn">Offline</b>
+            </div>
+            <div class="peer" data-p2="true" hidden>
+              <i id="blue2Dot"></i> Blue P2 <b id="blue2Conn">Offline</b>
             </div>
             <div class="peer">
-              <i id="orangeDot"></i> Orange controller
-              <b id="orangeConn">Offline</b>
+              <i id="orangeDot"></i> Orange P1 <b id="orangeConn">Offline</b>
+            </div>
+            <div class="peer" data-p2="true" hidden>
+              <i id="orange2Dot"></i> Orange P2 <b id="orange2Conn">Offline</b>
             </div>
           </section>
           <section class="panel side">

@@ -709,14 +709,79 @@ footer {
 
 #phonePairing {
   margin-bottom: 12px;
+  display: grid;
+  gap: 8px;
+}
+#phonePairing #copyPhone {
+  width: 100%;
+  margin-top: 4px;
 }
 #phoneQr {
   display: block;
-  margin: 12px auto;
+  margin: 10px auto;
   width: min(208px, 100%);
   height: auto;
   border-radius: 12px;
   background: #fff;
+}
+.qr-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 4px;
+}
+.qr-card {
+  display: grid;
+  gap: 5px;
+  justify-items: center;
+  padding: 8px 6px;
+  border-radius: 10px;
+  background: #0b1424;
+  border: 1px solid #24334b;
+}
+.qr-card.qr-blue {
+  border-color: #21576e;
+}
+.qr-card.qr-orange {
+  border-color: #6b412c;
+}
+.qr-card img {
+  width: 100%;
+  max-width: 118px;
+  aspect-ratio: 1;
+  height: auto;
+  border-radius: 8px;
+  background: #fff;
+  display: block;
+}
+.qr-card-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+}
+.qr-blue .qr-card-head {
+  color: var(--cyan);
+}
+.qr-orange .qr-card-head {
+  color: var(--orange);
+}
+.qr-card-head i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #63728b;
+  flex: none;
+}
+.qr-toggle {
+  width: 100%;
+  font-size: 12px;
+  padding: 7px 10px;
 }
 #copyNotice {
   overflow-wrap: anywhere;
