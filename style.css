@@ -101,6 +101,40 @@ button:disabled {
 em {
   color: var(--cyan);
 }
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 10px;
+  color: var(--ink);
+  background: #142238;
+  border: 1px solid #30435f;
+  font-size: 20px;
+  line-height: 1;
+  transition:
+    border-color 0.2s,
+    background 0.2s,
+    transform 0.2s;
+}
+.icon-btn svg {
+  transition: transform 0.35s ease;
+}
+.icon-btn:hover:not(:disabled) svg,
+.icon-btn.active svg {
+  transform: rotate(45deg);
+}
+.icon-btn.active {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: #1b314c;
+}
 .status,
 .peer {
   display: flex;
@@ -167,7 +201,7 @@ h2 {
 }
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 270px;
+  grid-template-columns: 1fr;
   gap: 16px;
   align-items: start;
 }
@@ -323,14 +357,116 @@ canvas {
 .matchactions {
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .matchactions button {
   font-size: 12px;
-  padding: 7px 9px;
+  padding: 7px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
-aside {
-  display: grid;
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #040914a8;
+  backdrop-filter: blur(3px);
+  z-index: 90;
+}
+aside.settings-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(340px, 92vw);
+  display: flex;
+  flex-direction: column;
   gap: 12px;
+  padding: 0 14px 20px;
+  overflow-y: auto;
+  background: linear-gradient(180deg, #0f1a2d, #09111f);
+  border-left: 1px solid #2b3f5d;
+  box-shadow: -16px 0 44px #0009;
+  transform: translateX(100%);
+  visibility: hidden;
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0.24s;
+  z-index: 100;
+}
+aside.settings-drawer.open {
+  transform: translateX(0);
+  visibility: visible;
+}
+.drawer-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 2px 12px;
+  background: #0f1a2de8;
+  backdrop-filter: blur(6px);
+  border-bottom: 1px solid #24334b;
+}
+.drawer-head span {
+  font-size: 11px;
+  font-weight: 850;
+  letter-spacing: 2px;
+  color: var(--cyan);
+}
+.gamepanel:fullscreen,
+.gamepanel:-webkit-full-screen,
+.gamepanel.is-fullscreen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100dvh;
+  border: none;
+  border-radius: 0;
+  background: #060c17;
+  overflow: hidden;
+}
+.gamepanel.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+.gamepanel:fullscreen .scoreboard,
+.gamepanel:-webkit-full-screen .scoreboard,
+.gamepanel.is-fullscreen .scoreboard {
+  flex: none;
+  padding: 8px 18px;
+}
+.gamepanel:fullscreen .cap-progress,
+.gamepanel:-webkit-full-screen .cap-progress,
+.gamepanel.is-fullscreen .cap-progress {
+  flex: none;
+  padding: 5px 18px;
+}
+.gamepanel:fullscreen .arena,
+.gamepanel:-webkit-full-screen .arena,
+.gamepanel.is-fullscreen .arena {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.gamepanel:fullscreen canvas,
+.gamepanel:-webkit-full-screen canvas,
+.gamepanel.is-fullscreen canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  aspect-ratio: auto;
+}
+.gamepanel:fullscreen .hud,
+.gamepanel:-webkit-full-screen .hud,
+.gamepanel.is-fullscreen .hud {
+  flex: none;
+  padding: 10px 18px;
 }
 .side {
   padding: 16px;
@@ -498,9 +634,6 @@ footer {
   .layout {
     grid-template-columns: 1fr;
   }
-  aside {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 @media (max-width: 620px) {
   .hero {
@@ -546,9 +679,6 @@ footer {
     grid-row: 2;
     grid-column: 1/-1;
     justify-content: center;
-  }
-  aside {
-    grid-template-columns: 1fr;
   }
   .overlaycard {
     padding: 0;

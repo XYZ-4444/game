@@ -179,6 +179,10 @@ function startBrowserGame() {
     } else if (!e.repeat && e.key.toLowerCase() === "p") {
       if (isPad) post("action", { action: "pause" });
       else togglePause();
+    } else if (!e.repeat && !isPad && e.key.toLowerCase() === "f") {
+      toggleFullscreen();
+    } else if (e.key === "Escape" && !isPad) {
+      setSettingsOpen(false);
     }
   });
   window.addEventListener("keyup", (e) => {
@@ -391,6 +395,7 @@ function startBrowserGame() {
     B = 492,
     G1 = 190,
     G2 = 350,
+    CORNER = 80,
     CR = 19,
     BR = 13,
     TAU = Math.PI * 2,
@@ -665,6 +670,27 @@ function startBrowserGame() {
     }
     if (particles.length > 300) particles.splice(0, particles.length - 300);
   }
+  function clampToCorner(e, r, restitution) {
+    const cx = e.x < L + CORNER ? L + CORNER : e.x > R - CORNER ? R - CORNER : null;
+    const cy = e.y < T + CORNER ? T + CORNER : e.y > B - CORNER ? B - CORNER : null;
+    if (cx === null || cy === null) return false;
+    const dx = e.x - cx,
+      dy = e.y - cy,
+      d = Math.hypot(dx, dy),
+      maxD = CORNER - r;
+    if (d > maxD) {
+      const nx = dx / d,
+        ny = dy / d;
+      e.x = cx + nx * maxD;
+      e.y = cy + ny * maxD;
+      const vn = e.vx * nx + e.vy * ny;
+      if (vn > 0) {
+        e.vx -= (1 + restitution) * vn * nx;
+        e.vy -= (1 + restitution) * vn * ny;
+      }
+    }
+    return true;
+  }
   function botInput() {
     const c = p2,
       s = blank(),
@@ -682,6 +708,10 @@ function startBrowserGame() {
       tx = clamp(ball.x + ball.vx * 0.12, L + 22, R - 22);
       ty = clamp(ball.y + ball.vy * 0.12, T + 22, B - 22);
     }
+    const target = { x: tx, y: ty, vx: 0, vy: 0 };
+    clampToCorner(target, 22, 0);
+    tx = target.x;
+    ty = target.y;
     const err = angleDiff(Math.atan2(ty - c.y, tx - c.x), c.a);
     s.left = err < -0.09;
     s.right = err > 0.09;
@@ -748,13 +778,15 @@ function startBrowserGame() {
     c.x += c.vx * dt;
     c.y += c.vy * dt;
 
-    if (c.x < L + CR || c.x > R - CR) {
-      c.x = clamp(c.x, L + CR, R - CR);
-      c.vx *= -0.45;
-    }
-    if (c.y < T + CR || c.y > B - CR) {
-      c.y = clamp(c.y, T + CR, B - CR);
-      c.vy *= -0.45;
+    if (!clampToCorner(c, CR, 0.45)) {
+      if (c.x < L + CR || c.x > R - CR) {
+        c.x = clamp(c.x, L + CR, R - CR);
+        c.vx *= -0.45;
+      }
+      if (c.y < T + CR || c.y > B - CR) {
+        c.y = clamp(c.y, T + CR, B - CR);
+        c.vy *= -0.45;
+      }
     }
     if (boost || speed > 340) {
       c.trail.push({ x: c.x - fx * 19, y: c.y - fy * 19, life: 0.25 });
@@ -810,6 +842,7 @@ function startBrowserGame() {
     }
   }
   function ballWalls() {
+    if (clampToCorner(ball, BR, 0.86)) return;
     if (ball.y < T + BR || ball.y > B - BR) {
       ball.y = clamp(ball.y, T + BR, B - BR);
       ball.vy *= -0.86;
@@ -929,15 +962,22 @@ function startBrowserGame() {
       ctx.fillRect(x, H - 26, 13, 14);
     }
     ctx.globalAlpha = 1;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(L, T, R - L, B - T, CORNER);
+    ctx.clip();
     ctx.fillStyle = "#0e323a";
     ctx.fillRect(L, T, R - L, B - T);
     for (let i = 0; i < 10; i++) {
       ctx.fillStyle = i % 2 ? "#123840" : "#10313a";
       ctx.fillRect(L + (i * (R - L)) / 10, T, (R - L) / 10, B - T);
     }
+    ctx.restore();
     ctx.strokeStyle = "#3f757d";
     ctx.lineWidth = 2;
-    ctx.strokeRect(L, T, R - L, B - T);
+    ctx.beginPath();
+    ctx.roundRect(L, T, R - L, B - T, CORNER);
+    ctx.stroke();
     line(480, T, 480, B, "#52848a", 2);
     circle(480, 270, 81, null, "#52848a", 2);
     circle(480, 270, 4, "#52848a");
@@ -960,8 +1000,25 @@ function startBrowserGame() {
       ctx.strokeRect(sign === 1 ? x : x - 100, 150, 100, 240);
       ctx.shadowColor = c;
       ctx.shadowBlur = 10;
-      line(x, T, x, G1, c, 3);
-      line(x, G2, x, B, c, 3);
+      ctx.strokeStyle = c;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      if (sign === 1) {
+        ctx.moveTo(L + CORNER, T);
+        ctx.arc(L + CORNER, T + CORNER, CORNER, -Math.PI / 2, Math.PI, true);
+        ctx.lineTo(L, G1);
+        ctx.moveTo(L, G2);
+        ctx.lineTo(L, B - CORNER);
+        ctx.arc(L + CORNER, B - CORNER, CORNER, Math.PI, Math.PI / 2, true);
+      } else {
+        ctx.moveTo(R - CORNER, T);
+        ctx.arc(R - CORNER, T + CORNER, CORNER, -Math.PI / 2, 0, false);
+        ctx.lineTo(R, G1);
+        ctx.moveTo(R, G2);
+        ctx.lineTo(R, B - CORNER);
+        ctx.arc(R - CORNER, B - CORNER, CORNER, 0, Math.PI / 2, false);
+      }
+      ctx.stroke();
       ctx.shadowBlur = 0;
       circle(x, G1, 5, c);
       circle(x, G2, 5, c);
@@ -1149,6 +1206,55 @@ function startBrowserGame() {
       $("copyNotice").textContent =
         "Popup blocked. Open this URL in a new window: " + controllerUrl(team);
   }
+  const arenaPanel = document.querySelector(".gamepanel");
+  function setSettingsOpen(open) {
+    const drawer = $("settingsDrawer");
+    if (!drawer) return;
+    drawer.classList.toggle("open", open);
+    drawer.setAttribute("aria-hidden", String(!open));
+    drawer.inert = !open;
+    $("drawerBackdrop").hidden = !open;
+    $("settingsBtn").setAttribute("aria-expanded", String(open));
+    $("settingsBtn").classList.toggle("active", open);
+  }
+  function isFullscreenActive() {
+    return (
+      document.fullscreenElement === arenaPanel ||
+      document.webkitFullscreenElement === arenaPanel ||
+      arenaPanel.classList.contains("is-fullscreen")
+    );
+  }
+  function syncFullscreen() {
+    const active = isFullscreenActive();
+    $("fullscreen").setAttribute("aria-pressed", String(active));
+    $("fsLabel").textContent = active ? "Exit full" : "Fullscreen";
+    $("fsExpand").hidden = active;
+    $("fsCompress").hidden = !active;
+  }
+  async function toggleFullscreen() {
+    if (isPad || !arenaPanel) return;
+    setSettingsOpen(false);
+    try {
+      if (
+        document.fullscreenElement === arenaPanel ||
+        document.webkitFullscreenElement === arenaPanel
+      ) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } else if (arenaPanel.classList.contains("is-fullscreen")) {
+        arenaPanel.classList.remove("is-fullscreen");
+      } else if (arenaPanel.requestFullscreen) {
+        await arenaPanel.requestFullscreen();
+      } else if (arenaPanel.webkitRequestFullscreen) {
+        arenaPanel.webkitRequestFullscreen();
+      } else {
+        arenaPanel.classList.add("is-fullscreen");
+      }
+    } catch {
+      arenaPanel.classList.toggle("is-fullscreen");
+    }
+    syncFullscreen();
+  }
   if (isPad) {
     $("controller").hidden = false;
     if (phoneTicket) setupThumbstick();
@@ -1172,6 +1278,14 @@ function startBrowserGame() {
     $("remotePause").onclick = () => post("action", { action: "pause" });
   } else {
     $("game").hidden = false;
+    $("settingsBtn").hidden = false;
+    $("settingsBtn").onclick = () =>
+      setSettingsOpen(!$("settingsDrawer").classList.contains("open"));
+    $("closeSettings").onclick = () => setSettingsOpen(false);
+    $("drawerBackdrop").onclick = () => setSettingsOpen(false);
+    $("fullscreen").onclick = toggleFullscreen;
+    for (const ev of ["fullscreenchange", "webkitfullscreenchange"])
+      document.addEventListener(ev, syncFullscreen);
     renderRecord();
     $("start").onclick = startMatch;
     $("pause").onclick = togglePause;

@@ -19,8 +19,37 @@
           >PITSTOP<span class="cyan"> SODA</span><small>CAP CUP</small></span
         ></a
       >
-      <div class="status">
-        <i id="dot"></i><span id="connection">Waiting for controller</span>
+      <div class="header-right">
+        <div class="status">
+          <i id="dot"></i><span id="connection">Waiting for controller</span>
+        </div>
+        <button
+          id="settingsBtn"
+          class="icon-btn"
+          type="button"
+          aria-label="Open settings"
+          aria-controls="settingsDrawer"
+          aria-expanded="false"
+          title="Settings"
+          hidden
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3" />
+            <path
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+            />
+          </svg>
+        </button>
       </div>
     </header>
     <main id="game" hidden>
@@ -86,7 +115,49 @@
             </div>
             <div class="matchactions">
               <button id="sound" aria-pressed="false">Sound: off</button
-              ><button id="pause" disabled>Pause</button>
+              ><button id="pause" disabled>Pause</button
+              ><button
+                id="fullscreen"
+                aria-pressed="false"
+                title="Toggle fullscreen (F)"
+              >
+                <svg
+                  id="fsExpand"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+                  <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+                  <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+                  <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+                </svg>
+                <svg
+                  id="fsCompress"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  hidden
+                >
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+                  <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+                  <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+                  <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+                </svg>
+                <span id="fsLabel">Fullscreen</span>
+              </button>
             </div>
             <div class="boostinfo orangeboost">
               <span>ORANGE BOOST <b id="orangeBoost">100%</b></span>
@@ -94,7 +165,25 @@
             </div>
           </div>
         </section>
-        <aside>
+        <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
+        <aside
+          id="settingsDrawer"
+          class="settings-drawer"
+          aria-label="Game settings"
+          aria-hidden="true"
+          inert
+        >
+          <div class="drawer-head">
+            <span>SETTINGS</span>
+            <button
+              id="closeSettings"
+              class="icon-btn"
+              type="button"
+              aria-label="Close settings"
+            >
+              ×
+            </button>
+          </div>
           <section class="panel side">
             <p class="eyebrow">01 / MATCH SETUP</p>
             <h2>Choose your rival</h2>
@@ -159,7 +248,8 @@
               <b>W / S</b> Drive / reverse<br /><b>A / D</b> Steer<br /><b
                 >Space</b
               >
-              Boost • <b>Shift</b> Dash<br /><b>P</b> Pause
+              Boost • <b>Shift</b> Dash<br /><b>P</b> Pause •
+              <b>F</b> Fullscreen
             </p>
             <p class="hint">
               Local orange keyboard: arrows, Enter (boost), / (dash). Drive over
