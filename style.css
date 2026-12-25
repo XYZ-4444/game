@@ -71,31 +71,28 @@ button:disabled {
 .logo {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   text-decoration: none;
   color: var(--ink);
-  font-size: 22px;
+  font-size: 23px;
   font-weight: 900;
-  letter-spacing: -1px;
+  font-style: italic;
+  letter-spacing: -0.04em;
   line-height: 1;
 }
-.logo small {
+.logo-mark {
   display: block;
-  color: var(--muted);
-  font-size: 9px;
-  letter-spacing: 2px;
-  margin-top: 7px;
+  flex: none;
 }
-.mark {
-  background: var(--cyan);
-  color: #071526;
-  font-size: 26px;
-  padding: 9px 10px;
-  border-radius: 10px;
-  transform: skew(-7deg);
+.logo-divider {
+  width: 1px;
+  height: 28px;
+  background: #24334b;
+  flex: none;
 }
-.mark span {
-  font-size: 15px;
+.logo-wordmark {
+  display: inline-block;
+  letter-spacing: -0.03em;
 }
 .cyan,
 em {
@@ -261,11 +258,13 @@ h2 {
   font-variant-numeric: tabular-nums;
 }
 .blue {
-  background: #12364d;
+  background: linear-gradient(90deg, #0d2e42, #10394d);
+  border: 1px solid #1b4f66;
   color: var(--cyan);
 }
 .orange {
-  background: #422a26;
+  background: linear-gradient(90deg, #3c251b, #4a2d1d);
+  border: 1px solid #6b3e28;
   color: var(--orange);
 }
 .clock strong {
@@ -294,13 +293,30 @@ canvas {
   inset: 0;
   display: grid;
   place-items: center;
-  background: #050b17b8;
-  backdrop-filter: blur(3px);
-  padding: 10px;
+  background: #050b17c4;
+  backdrop-filter: blur(4px);
+  padding: 16px;
   text-align: center;
 }
+.overlay.overlay-hero {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(5, 11, 23, 0.72) 0%,
+      rgba(5, 11, 23, 0.42) 48%,
+      rgba(5, 11, 23, 0.25) 100%
+    ),
+    url("assets/arena-hero.jpg") center / cover no-repeat,
+    #060c17;
+  backdrop-filter: none;
+  align-items: start;
+  padding-top: clamp(16px, 5vw, 56px);
+}
+.overlay.overlay-hero .overlaycard {
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.75);
+}
 .overlaycard {
-  max-width: 400px;
+  max-width: 440px;
   padding: 18px;
 }
 .overlay h2 {
@@ -467,12 +483,6 @@ aside.settings-drawer.open {
 .gamepanel.is-fullscreen .scoreboard {
   flex: none;
   padding: 8px 18px;
-}
-.gamepanel:fullscreen .cap-progress,
-.gamepanel:-webkit-full-screen .cap-progress,
-.gamepanel.is-fullscreen .cap-progress {
-  flex: none;
-  padding: 5px 18px;
 }
 .gamepanel:fullscreen .arena,
 .gamepanel:-webkit-full-screen .arena,
@@ -915,11 +925,15 @@ footer {
   font-size: 17px;
 }
 
-.phone-pad .mark,
+.phone-pad .logo-divider,
 .phone-pad .browser-pad-heading,
 .phone-pad .back,
 .phone-pad footer {
   display: none;
+}
+.phone-pad .logo-mark {
+  width: 34px;
+  height: 27px;
 }
 
 .phone-pad .controller {
@@ -1182,27 +1196,6 @@ footer {
   }
 }
 
-.cap-progress {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 16px;
-  background: #282919;
-  color: #ffdf74;
-}
-.cap-progress span {
-  font-weight: 800;
-  font-size: 10px;
-  letter-spacing: 1.2px;
-}
-.cap-progress b {
-  font-size: 13px;
-}
-.logo .mark {
-  background: #ffdf74;
-  border-radius: 50%;
-}
 .hero h1 em {
-  color: #ffdf74;
+  color: var(--cyan);
 }

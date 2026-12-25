@@ -7,19 +7,50 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <meta name="theme-color" content="#080e1c" />
-    <title>Pitstop Soda | Cap Cup</title>
+    <title>Turbo-Arena</title>
     <link rel="stylesheet" href="style.css" />
     <script src="vendor/qrcode.js" defer></script>
     <script src="script.js" defer></script>
   </head>
   <body>
     <header class="top">
-      <a class="logo" href="index.html"
-        ><span class="mark">P<span>↗</span></span
-        ><span
-          >PITSTOP<span class="cyan"> SODA</span><small>CAP CUP</small></span
-        ></a
-      >
+      <a class="logo" href="index.html" aria-label="Turbo-Arena home">
+        <svg
+          class="logo-mark"
+          width="46"
+          height="36"
+          viewBox="0 0 56 44"
+          fill="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="turboArcGrad" x1="4" y1="30" x2="52" y2="10" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ffaa2b" />
+              <stop offset="55%" stop-color="#ff6b2b" />
+              <stop offset="100%" stop-color="#ff2e3b" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M7 29A21 21 0 0 1 48.5 23"
+            stroke="url(#turboArcGrad)"
+            stroke-width="6.5"
+            stroke-linecap="round"
+          />
+          <path
+            d="M14 14l3.5 3.5M23 9l1.8 4.6M33 9.2l-1.5 4.5M42 14.5l-3.2 3.4"
+            stroke="#080e1c"
+            stroke-width="2.2"
+          />
+          <path
+            d="M20 20h18l-1.3 4.8h-6.2L27.2 38h-5.8l3.3-13.2h-6L20 20Z"
+            fill="#f4f8ff"
+          />
+        </svg>
+        <span class="logo-divider" aria-hidden="true"></span>
+        <span class="logo-wordmark"
+          >TURBO-<span class="cyan">ARENA</span></span
+        >
+      </a>
       <div class="header-right">
         <div class="status">
           <i id="dot"></i><span id="connection">Waiting for controller</span>
@@ -81,11 +112,11 @@
     <main id="game" hidden>
       <div class="hero">
         <div>
-          <p class="eyebrow">PITSTOP SODA PRESENTS</p>
-          <h1>The <em>Cap Cup.</em></h1>
+          <p class="eyebrow">TURBO-ARENA PRESENTS</p>
+          <h1>Turbo-<em>Arena.</em></h1>
           <p>
-            Play car football. Collect three gold soda caps to unlock a gold
-            roof for your car.
+            Play car football. Score goals, outplay your rival and climb the
+            leaderboard.
           </p>
         </div>
       </div>
@@ -105,10 +136,6 @@
               ><strong id="orangeScore">0</strong>
             </div>
           </div>
-          <div class="cap-progress">
-            <span>BLUE TEAM · CAP CHALLENGE</span
-            ><b id="capCount">0 / 3 caps</b>
-          </div>
           <div class="arena">
             <canvas
               id="pitch"
@@ -116,16 +143,16 @@
               height="540"
               aria-label="Top-down car football arena"
             ></canvas>
-            <div id="overlay" class="overlay">
+            <div id="overlay" class="overlay overlay-hero">
               <div class="overlaycard">
-                <p id="overlayTag" class="eyebrow">PITSTOP SODA</p>
-                <h2 id="overlayTitle">CAP CUP</h2>
+                <p id="overlayTag" class="eyebrow">TURBO-ARENA</p>
+                <h2 id="overlayTitle">TURBO-ARENA</h2>
                 <p id="overlayText">
                   Hit the ball with your car. Boost past your rival. Score in
                   the orange goal.
                 </p>
                 <button id="start" class="primary">Kick off →</button
-                ><small>Open a controller or use WASD + Space + Shift</small>
+                ><small>Scan Phone QR or use WASD + Space + Shift</small>
               </div>
             </div>
             <div id="announcement" class="announcement" hidden></div>
@@ -305,7 +332,7 @@
             </p>
             <p class="hint">
               Local orange keyboard: arrows, Enter (boost), / (dash). Drive over
-              gold P caps to refill boost.
+              glowing boost pads to refill boost.
             </p>
           </section>
           <section class="panel side">
@@ -536,6 +563,6 @@
       </section>
       <a class="back" href="index.html">← Open arena</a>
     </main>
-    <footer>PITSTOP SODA · FICTIONAL BRAND · CAP CUP</footer>
+    <footer>TURBO-ARENA · CAR FOOTBALL</footer>
   </body>
 </html>

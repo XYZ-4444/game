@@ -79,7 +79,7 @@ function startBrowserGame() {
   const id = Math.random().toString(36).slice(2);
   const channel =
     !phoneTicket && typeof BroadcastChannel === "function"
-      ? new BroadcastChannel("pitstop-cap-cup")
+      ? new BroadcastChannel("turbo-arena")
       : null;
   const keys = ["up", "down", "left", "right", "boost", "dash"],
     blank = () => Object.fromEntries(keys.map((k) => [k, false]));
@@ -955,7 +955,6 @@ function startBrowserGame() {
     angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
   const canvas = $("pitch"),
     ctx = canvas.getContext("2d");
-  let caps = 0;
   let phase = "ready",
     priorPhase = "playing",
     matchMode = "bot",
@@ -1047,7 +1046,9 @@ function startBrowserGame() {
   let record = { played: 0, wins: 0, goals: 0 };
   try {
     const r = JSON.parse(
-      localStorage.getItem("pitstop-cap-cup-record") || "null",
+      localStorage.getItem("turbo-arena-record") ||
+        localStorage.getItem("pitstop-cap-cup-record") ||
+        "null",
     );
     if (
       r &&
@@ -1082,8 +1083,6 @@ function startBrowserGame() {
       });
   }
   function hud() {
-    $("capCount").textContent =
-      caps === 3 ? "Gold roof unlocked" : caps + " / 3 caps";
     $("blueScore").textContent = blue;
     $("orangeScore").textContent = orange;
     $("clock").textContent = overtime ? "OT " + fmt(time) : fmt(time);
@@ -1115,11 +1114,12 @@ function startBrowserGame() {
     $("announcement").style.color = color;
     $("announcement").hidden = !text;
   }
-  function overlay(tag, title, text, button) {
+  function overlay(tag, title, text, button, isHero = false) {
     $("overlayTag").textContent = tag;
     $("overlayTitle").textContent = title;
     $("overlayText").textContent = text;
     $("start").textContent = button;
+    $("overlay").classList.toggle("overlay-hero", isHero);
     $("overlay").hidden = false;
   }
   function lockSetup(on) {
@@ -1203,7 +1203,6 @@ function startBrowserGame() {
     matchMode = $("mode").value;
     difficulty = $("difficulty").value;
     time = syncDurationSelect($("duration"), matchMode);
-    caps = 0;
     blue = orange = 0;
     overtime = false;
     updateModeLabels();
@@ -1243,15 +1242,13 @@ function startBrowserGame() {
     record.goals += blue;
     if (blue > orange) record.wins++;
     try {
-      localStorage.setItem("pitstop-cap-cup-record", JSON.stringify(record));
+      localStorage.setItem("turbo-arena-record", JSON.stringify(record));
     } catch {}
     renderRecord();
     lockSetup(false);
     $("pause").disabled = true;
     overlay(
-      caps === 3
-        ? "FULL TIME • GOLD ROOF EARNED"
-        : "FULL TIME • " + caps + "/3 CAPS",
+      "FULL TIME",
       blue > orange ? "BLUE WINS!" : orange > blue ? "ORANGE WINS!" : "DRAW!",
       `${blue} – ${orange} • ${blue === orange ? "The match ends level." : "Ready for the rematch?"}`,
       "Rematch →",
@@ -1487,13 +1484,12 @@ function startBrowserGame() {
     for (const p of pads) {
       if (
         p.cd <= 0 &&
-        (c.boost < 98 || (c.team === "blue" && caps < 3)) &&
+        c.boost < 98 &&
         Math.hypot(c.x - p.x, c.y - p.y) < 29
       ) {
-        if (c.team === "blue" && caps < 3) caps++;
         p.cd = 4;
         c.boost = Math.min(100, c.boost + 35);
-        burst(p.x, p.y, "#f8db68", 12, 90);
+        burst(p.x, p.y, "#49e4ff", 12, 90);
         if (!isBot) sfx("pad");
       }
     }
@@ -1721,28 +1717,27 @@ function startBrowserGame() {
       circle(x, G1, 5, c);
       circle(x, G2, 5, c);
     }
-    ctx.font = "900 27px system-ui";
+    ctx.font = "900 26px system-ui";
     ctx.textAlign = "center";
-    ctx.fillStyle = "#d5ffff0e";
-    ctx.fillText("PITSTOP SODA", CX, CY + 9);
-    ctx.font = "700 12px system-ui";
-    ctx.fillText("CAP CUP", CX, CY + 28);
+    ctx.fillStyle = "#d5ffff12";
+    ctx.fillText("TURBO-ARENA", CX, CY + 8);
+    ctx.font = "700 11px system-ui";
+    ctx.fillText("CAR FOOTBALL", CX, CY + 26);
     for (const p of pads) {
       ctx.save();
-      ctx.shadowColor = "#f8db68";
-      ctx.shadowBlur = p.cd > 0 ? 0 : 12;
+      const active = p.cd <= 0;
+      ctx.shadowColor = "#49e4ff";
+      ctx.shadowBlur = active ? 14 : 0;
       circle(
         p.x,
         p.y,
         11,
-        p.cd > 0 ? "#233e41" : "#655e30",
-        p.cd > 0 ? "#4a6465" : "#f8db68",
+        active ? "#123f52" : "#1c2d3a",
+        active ? "#49e4ff" : "#3a5060",
         2,
       );
-      if (!p.cd) {
-        ctx.fillStyle = "#ffde66";
-        ctx.font = "900 14px system-ui";
-        ctx.fillText("P", p.x, p.y + 5);
+      if (active) {
+        circle(p.x, p.y, 4.5, "#e6fbff");
       }
       ctx.restore();
     }
@@ -1778,14 +1773,7 @@ function startBrowserGame() {
     ctx.shadowBlur = 12;
     rect(-22, -12, 44, 24, 6, color);
     ctx.shadowBlur = 0;
-    rect(
-      -7,
-      -9,
-      14,
-      18,
-      4,
-      c.team === "blue" && caps === 3 ? "#ffdc61" : "#112538",
-    );
+    rect(-7, -9, 14, 18, 4, "#112538");
     if (c.slot.endsWith("2")) {
       rect(8, -2, 12, 4, 2, "#ffffffb8");
     }
@@ -2347,15 +2335,25 @@ function startLanHost() {
   );
   const streams = new Map();
   const assets = new Map(
-    ["index.html", "style.css", "script.js", "vendor/qrcode.js"].map((name) => [
-      "/" + name,
-      fs.readFileSync(path.join(__dirname, name)),
-    ]),
+    [
+      "index.html",
+      "style.css",
+      "script.js",
+      "vendor/qrcode.js",
+      "assets/arena-hero.jpg",
+    ]
+      .filter((name) => fs.existsSync(path.join(__dirname, name)))
+      .map((name) => [
+        "/" + name,
+        fs.readFileSync(path.join(__dirname, name)),
+      ]),
   );
   const mime = {
-    ".html": "text/html",
-    ".css": "text/css",
-    ".js": "text/javascript",
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
   };
 
   function pairing() {
@@ -2450,7 +2448,7 @@ function startLanHost() {
       if (req.method === "GET" && assets.has(asset)) {
         res
           .writeHead(200, {
-            "Content-Type": mime[path.extname(asset)] + "; charset=utf-8",
+            "Content-Type": mime[path.extname(asset)],
           })
           .end(assets.get(asset));
         return;
