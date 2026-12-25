@@ -156,6 +156,22 @@
               </div>
             </div>
             <div id="announcement" class="announcement" hidden></div>
+            <div
+              id="perfHud"
+              class="perf-hud"
+              aria-live="off"
+              aria-label="Real-time performance metrics"
+              hidden
+            >
+              <div><span>FPS</span><b id="pfFps">60</b></div>
+              <div><span>FRAME</span><b id="pfFrame">0.0ms</b></div>
+              <div><span>RTT</span><b id="pfRtt">--</b></div>
+              <div><span>JITTER</span><b id="pfJitter">--</b></div>
+              <div><span>QUEUE</span><b id="pfQueue">0B</b></div>
+              <div><span>STALE</span><b id="pfStale">0</b></div>
+              <div><span>IN DELAY</span><b id="pfInDelay">0.0ms</b></div>
+              <div><span>PADS</span><b id="pfPads">0/2</b></div>
+            </div>
           </div>
           <div class="hud">
             <div class="boostinfo">
@@ -316,6 +332,20 @@
               <option value="180">3 minutes</option>
               <option value="300">5 minutes</option>
             </select>
+            <label for="graphics">Graphics quality</label
+            ><select id="graphics">
+              <option value="low">Low (max FPS)</option>
+              <option value="medium" selected>Medium (balanced)</option>
+              <option value="high">High (full glow)</option>
+            </select>
+            <button
+              id="perfToggle"
+              type="button"
+              class="perf-toggle-btn"
+              aria-pressed="false"
+            >
+              Show performance HUD (G)
+            </button>
             <p id="setupHint" class="hint">
               Change settings before kickoff or after a match.
             </p>
@@ -328,7 +358,7 @@
                 >Space</b
               >
               Boost • <b>Shift</b> Dash<br /><b>P</b> Pause •
-              <b>F</b> Fullscreen
+              <b>F</b> Fullscreen • <b>G</b> Perf HUD
             </p>
             <p class="hint">
               Local orange keyboard: arrows, Enter (boost), / (dash). Drive over

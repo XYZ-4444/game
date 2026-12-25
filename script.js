@@ -86,13 +86,38 @@ function startBrowserGame() {
   const held = new Set(),
     pointers = new Map(),
     peers = new Map();
-  const stick = { pointer: null, x: 0, y: 0, frame: null };
-  const inputTimeout = 900;
+  const stick = { pointer: null, x: 0, y: 0, timer: null, lastSent: 0 };
+  const inputTimeout = 300;
+  const HEARTBEAT_MS = 50;
+  const INPUT_SEND_INTERVAL_MS = 8;
+  const INPUT_BUFFER_LIMIT = 8192;
+  const STATE_BUFFER_LIMIT = 16384;
   const networkPeers = new Set();
+  const perf = {
+    fps: 60,
+    frameMs: 0,
+    fpsFrames: 0,
+    fpsStart: 0,
+    rtt: null,
+    lastRtt: null,
+    jitter: 0,
+    queueBytes: 0,
+    stalePackets: 0,
+    inputDelayMs: 0,
+    pingSeq: 0,
+    lastHudAt: 0,
+    showHud: false,
+  };
   let lastGame = 0,
     remoteState = null,
     socket = null,
-    leaving = false;
+    leaving = false,
+    inputSeq = 0,
+    dashSeq = 0,
+    prevDashPressed = false,
+    connDirty = false,
+    lastConnDomAt = 0,
+    lastStatePushAt = 0;
 
   function post(type, extra = {}) {
     channel?.postMessage({ type, id, role, slot, ...extra });
@@ -114,10 +139,32 @@ function startBrowserGame() {
       Enter: "boost",
       "/": "dash",
     };
-  const keyboard = (team) =>
-    Object.fromEntries(keys.map((k) => [k, held.has(team + ":" + k)]));
+  const _kbBuf = {
+    blue: blank(),
+    blue2: blank(),
+    orange: blank(),
+    orange2: blank(),
+  };
+  const keyboard = (team) => {
+    const out = _kbBuf[team] || (_kbBuf[team] = blank());
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      out[k] = held.has(team + ":" + k);
+    }
+    return out;
+  };
   function padInput() {
-    const input = keyboard("blue");
+    const kb = keyboard("blue");
+    const input = {
+      up: kb.up,
+      down: kb.down,
+      left: kb.left,
+      right: kb.right,
+      boost: kb.boost,
+      dash: kb.dash,
+      stickX: 0,
+      stickY: 0,
+    };
     for (const control of pointers.values()) input[control] = true;
     if (phoneTicket) {
       input.stickX = stick.x;
@@ -126,10 +173,36 @@ function startBrowserGame() {
     return input;
   }
 
-  function sendPadInput() {
-    if (stick.frame !== null) cancelAnimationFrame(stick.frame);
-    stick.frame = null;
-    post("input", { input: padInput() });
+  function sendPadInput(force = false) {
+    if (stick.timer !== null) {
+      clearTimeout(stick.timer);
+      stick.timer = null;
+    }
+    const input = padInput();
+    const dashEdge = input.dash && !prevDashPressed;
+    if (dashEdge) dashSeq++;
+    prevDashPressed = input.dash;
+    const isUrgent = force || dashEdge;
+    stick.lastSent = performance.now();
+    post("input", {
+      input,
+      seq: ++inputSeq,
+      dashSeq,
+      t: Date.now(),
+      urgent: isUrgent,
+    });
+  }
+
+  function scheduleStickSend() {
+    const elapsed = performance.now() - stick.lastSent;
+    if (elapsed >= INPUT_SEND_INTERVAL_MS) {
+      sendPadInput(false);
+    } else if (stick.timer === null) {
+      stick.timer = setTimeout(
+        () => sendPadInput(false),
+        INPUT_SEND_INTERVAL_MS - elapsed,
+      );
+    }
   }
 
   function inputChanged() {
@@ -138,7 +211,7 @@ function startBrowserGame() {
     document.querySelectorAll("[data-control]").forEach((button) => {
       button.classList.toggle("pressed", input[button.dataset.control]);
     });
-    sendPadInput();
+    sendPadInput(true);
   }
 
   function paintStick(x, y) {
@@ -200,21 +273,20 @@ function startBrowserGame() {
       control.setPointerCapture(event.pointerId);
       stick.pointer = event.pointerId;
       move(event);
-      sendPadInput();
+      sendPadInput(true);
     });
 
     control.addEventListener("pointermove", (event) => {
       if (stick.pointer !== event.pointerId) return;
       move(event);
-      // Send only the latest position each frame, even if touch events arrive faster.
-      if (stick.frame === null)
-        stick.frame = requestAnimationFrame(sendPadInput);
+      // Transmit promptly (capped ~125Hz) with trailing flush for the latest thumbstick position.
+      scheduleStickSend();
     });
 
     const release = (event) => {
       if (stick.pointer !== event.pointerId) return;
       resetStick();
-      sendPadInput();
+      sendPadInput(true);
     };
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
       control.addEventListener(type, release);
@@ -245,6 +317,8 @@ function startBrowserGame() {
       else togglePause();
     } else if (!e.repeat && !isPad && e.key.toLowerCase() === "f") {
       toggleFullscreen();
+    } else if (!e.repeat && !isPad && e.key.toLowerCase() === "g") {
+      togglePerfHud();
     } else if (e.key === "Escape" && !isPad) {
       setSettingsOpen(false);
     } else if (e.key === "Escape" && isPad) {
@@ -351,49 +425,114 @@ function startBrowserGame() {
 
   function receive(message, network = false) {
     if (!message || message.role === role || message.id === id) return;
+    const now = Date.now();
     if (isPad) {
+      if (message.type === "ping") {
+        socket?.send({ type: "pong", t: message.t, seq: message.seq });
+        return;
+      }
       if (message.type === "state") {
-        lastGame = Date.now();
+        lastGame = now;
         remoteState = message.state;
+        connDirty = true;
+      } else if (message.type === "hello") {
+        lastGame = now;
+        sendPadInput(true);
+        connDirty = true;
+      } else if (message.type === "bye") {
+        lastGame = 0;
+        connection();
+        return;
       }
-      if (message.type === "hello") {
-        lastGame = Date.now();
-        post("input", { input: padInput() });
+      if (now - lastConnDomAt >= 150) {
+        lastConnDomAt = now;
+        connDirty = false;
+        connection();
       }
-      if (message.type === "bye") lastGame = 0;
-    } else if (message.type === "bye") {
+      return;
+    }
+
+    if (message.type === "pong" && Number.isFinite(message.t)) {
+      const sample = performance.now() - message.t;
+      if (sample >= 0 && sample < 5000) {
+        if (perf.lastRtt !== null) {
+          const diff = Math.abs(sample - perf.lastRtt);
+          perf.jitter += (diff - perf.jitter) / 16;
+        }
+        perf.lastRtt = sample;
+        perf.rtt = perf.rtt === null ? sample : perf.rtt * 0.72 + sample * 0.28;
+      }
+      return;
+    }
+
+    if (message.type === "bye") {
       peers.delete(message.id);
       networkPeers.delete(message.id);
-    } else {
-      const peer = peers.get(message.id) || {
+      connection();
+      return;
+    }
+
+    let isNew = false;
+    let peer = peers.get(message.id);
+    if (!peer) {
+      peer = {
         slot: message.slot,
         input: blank(),
         inputAt: 0,
+        inputPerfAt: 0,
+        lastSeq: -1,
+        lastDashSeq: 0,
+        dashTapAt: 0,
+        time: now,
       };
-      peer.time = Date.now();
-      if (message.type === "input") {
-        if (
-          network &&
-          message.input.dash &&
-          !peer.input.dash &&
-          phase === "playing"
-        ) {
-          peer.dashTapAt = peer.time;
-        }
-        peer.input = message.input;
-        peer.inputAt = peer.time;
-      }
       peers.set(message.id, peer);
-      if (network) networkPeers.add(message.id);
-      if (message.type === "hello") sendState();
-      if (message.type === "action") {
-        if (message.action === "start") startMatch();
-        if (message.action === "pause") togglePause();
-        if (message.action === "settings")
-          applyRemoteSettings(message.mode, message.duration);
-      }
+      isNew = true;
     }
-    connection();
+    peer.time = now;
+    if (message.type === "input" && message.input) {
+      const seq = message.seq;
+      if (Number.isFinite(seq)) {
+        if (seq <= peer.lastSeq) {
+          perf.stalePackets++;
+          return;
+        }
+        peer.lastSeq = seq;
+      }
+      const dSeq = message.dashSeq;
+      if (Number.isFinite(dSeq) && dSeq > peer.lastDashSeq) {
+        if (phase === "playing") peer.dashTapAt = now;
+        peer.lastDashSeq = dSeq;
+      } else if (
+        network &&
+        !Number.isFinite(dSeq) &&
+        message.input.dash &&
+        !peer.input.dash &&
+        phase === "playing"
+      ) {
+        peer.dashTapAt = now;
+      }
+      peer.input = message.input;
+      peer.inputAt = now;
+      peer.inputPerfAt = performance.now();
+    } else if (message.type === "hello") {
+      peer.lastSeq = -1;
+      peer.lastDashSeq = 0;
+      sendState(true);
+      isNew = true;
+    } else if (message.type === "action") {
+      if (message.action === "start") startMatch();
+      if (message.action === "pause") togglePause();
+      if (message.action === "settings")
+        applyRemoteSettings(message.mode, message.duration);
+    }
+    if (network) networkPeers.add(message.id);
+    if (isNew) {
+      lastConnDomAt = now;
+      connDirty = false;
+      connection();
+    } else {
+      connDirty = true;
+    }
   }
 
   if (channel) channel.onmessage = (event) => receive(event.data);
@@ -408,16 +547,17 @@ function startBrowserGame() {
         return;
       busy = true;
       try {
-        const batch = pending.splice(0, 48);
+        const batch = pending.splice(0, 8);
         await fetch("/send?" + query, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(batch),
         });
       } catch {
-        // The next heartbeat restores the current input or scoreboard after a dropped request.
+        // The next 50ms heartbeat restores the latest input or scoreboard after a dropped request.
       } finally {
         busy = false;
+        perf.queueBytes = pending.length * 128;
         if (pending.length) flush();
       }
     }
@@ -428,20 +568,30 @@ function startBrowserGame() {
         const last = pending[pending.length - 1];
         const mergeInput =
           message.type === "input" &&
+          !message.urgent &&
           last?.type === "input" &&
+          !last.urgent &&
           last.input.dash === message.input.dash &&
           last.input.boost === message.input.boost;
         if (mergeInput || (message.type === "state" && last?.type === "state"))
           pending.pop();
-        if (pending.length >= 48) pending.shift();
+        if (pending.length >= 8) {
+          // Drop oldest non-urgent continuous input first so button edges & actions survive.
+          const idx = pending.findIndex(
+            (m) => m.type === "input" && !m.urgent,
+          );
+          if (idx >= 0) pending.splice(idx, 1);
+          else pending.shift();
+        }
         pending.push(message);
+        perf.queueBytes = pending.length * 128;
         flush();
       },
     };
     events.onopen = () => {
       onStatus("open");
-      if (isPad) post("input", { input: padInput() });
-      else sendState();
+      if (isPad) sendPadInput(true);
+      else sendState(true);
     };
     events.onmessage = (event) => receive(JSON.parse(event.data), true);
     events.addEventListener("occupied", () => {
@@ -537,27 +687,68 @@ function startBrowserGame() {
     return peerJsLoadPromise;
   }
 
+  function getBufferedAmount(conn) {
+    try {
+      return conn?.dataChannel?.bufferedAmount || 0;
+    } catch {
+      return 0;
+    }
+  }
+
   function connectOnlineHost(roomId, slotTickets, onStatus = () => {}) {
     const slotConns = new Map();
     let peer = null;
     let closed = false;
     let retriedId = false;
+    let pingTimer = null;
+
+    const sendReliable = (entry, message) => {
+      const c = entry?.ctrl || entry?.input;
+      if (!c?.open) return;
+      if (message.type === "state" && getBufferedAmount(c) > STATE_BUFFER_LIMIT)
+        return;
+      try {
+        c.send(message);
+      } catch {}
+    };
 
     const sendAll = (message) => {
+      let maxBuf = 0;
       for (const entry of slotConns.values()) {
-        if (entry.conn.open) {
-          try {
-            entry.conn.send(message);
-          } catch {}
-        }
+        const c = entry.ctrl || entry.input;
+        if (c?.open) maxBuf = Math.max(maxBuf, getBufferedAmount(c));
+        sendReliable(entry, message);
       }
+      perf.queueBytes = maxBuf;
+    };
+
+    const sendPing = () => {
+      if (closed || !slotConns.size) return;
+      const msg = { type: "ping", t: performance.now(), seq: ++perf.pingSeq };
+      let maxBuf = 0;
+      for (const entry of slotConns.values()) {
+        // Probe the fast unreliable input channel when available so RTT reflects true control path.
+        const c = entry.input?.open ? entry.input : entry.ctrl;
+        if (!c?.open) continue;
+        const buf = getBufferedAmount(c);
+        if (buf > maxBuf) maxBuf = buf;
+        if (buf > INPUT_BUFFER_LIMIT) continue;
+        try {
+          c.send(msg);
+        } catch {}
+      }
+      perf.queueBytes = maxBuf;
     };
 
     const closeAll = () => {
       closed = true;
+      clearInterval(pingTimer);
       for (const entry of slotConns.values()) {
         try {
-          entry.conn.close();
+          entry.ctrl?.close();
+        } catch {}
+        try {
+          entry.input?.close();
         } catch {}
       }
       slotConns.clear();
@@ -570,10 +761,19 @@ function startBrowserGame() {
     socket = {
       close: closeAll,
       send(message) {
-        if (closed || !message || message.type !== "state") return;
-        sendAll({ type: "state", id: "arena", role: "game", state: message.state });
+        if (closed || !message) return;
+        if (message.type === "state") {
+          sendAll({
+            type: "state",
+            id: "arena",
+            role: "game",
+            state: message.state,
+          });
+        }
       },
     };
+
+    pingTimer = setInterval(sendPing, 1000);
 
     function boot(currentRoomId) {
       if (closed) return;
@@ -588,13 +788,22 @@ function startBrowserGame() {
         const meta = conn.metadata || {};
         const peerSlot = meta.slot;
         const ticket = meta.ticket;
+        const kind = meta.kind === "input" ? "input" : "ctrl";
         if (!ALL_SLOTS.includes(peerSlot) || ticket !== slotTickets[peerSlot]) {
           conn.on("open", () => conn.close());
           return;
         }
-        const peerId = "rtc-" + makeToken(8);
         const existing = slotConns.get(peerSlot);
-        if (existing && existing.conn.open && existing.conn !== conn) {
+        const sameSession =
+          existing &&
+          meta.session &&
+          existing.session &&
+          existing.session === meta.session;
+        if (
+          existing &&
+          !sameSession &&
+          (existing.ctrl?.open || existing.input?.open)
+        ) {
           conn.on("open", () => {
             try {
               conn.send({ type: "occupied" });
@@ -607,18 +816,55 @@ function startBrowserGame() {
           });
           return;
         }
-        slotConns.set(peerSlot, { conn, id: peerId });
+        const entry = sameSession
+          ? existing
+          : {
+              id: "rtc-" + makeToken(8),
+              session: meta.session || "",
+              ctrl: null,
+              input: null,
+            };
+        entry[kind] = conn;
+        slotConns.set(peerSlot, entry);
+        const peerId = entry.id;
+
         const drop = () => {
-          if (slotConns.get(peerSlot)?.conn !== conn) return;
-          slotConns.delete(peerSlot);
-          receive({ type: "bye", id: peerId, role: "controller", slot: peerSlot }, true);
+          const cur = slotConns.get(peerSlot);
+          if (!cur) return;
+          if (cur[kind] === conn) cur[kind] = null;
+          if (!cur.ctrl?.open && !cur.input?.open) {
+            slotConns.delete(peerSlot);
+            receive(
+              { type: "bye", id: peerId, role: "controller", slot: peerSlot },
+              true,
+            );
+          }
         };
         conn.on("open", () => {
-          receive({ type: "hello", id: peerId, role: "controller", slot: peerSlot }, true);
-          sendState();
+          if (kind === "ctrl" || !entry.ctrl?.open) {
+            receive(
+              { type: "hello", id: peerId, role: "controller", slot: peerSlot },
+              true,
+            );
+            sendState(true);
+          }
         });
         conn.on("data", (data) => {
           if (!data || typeof data !== "object") return;
+          if (data.type === "pong") {
+            receive(
+              {
+                type: "pong",
+                id: peerId,
+                role: "controller",
+                slot: peerSlot,
+                t: data.t,
+                seq: data.seq,
+              },
+              true,
+            );
+            return;
+          }
           if (data.type === "input" && data.input) {
             receive(
               {
@@ -626,6 +872,8 @@ function startBrowserGame() {
                 id: peerId,
                 role: "controller",
                 slot: peerSlot,
+                seq: data.seq,
+                dashSeq: data.dashSeq,
                 input: sanitizeInput(data.input),
               },
               true,
@@ -663,7 +911,10 @@ function startBrowserGame() {
               );
             }
           } else if (data.type === "hello") {
-            receive({ type: "hello", id: peerId, role: "controller", slot: peerSlot }, true);
+            receive(
+              { type: "hello", id: peerId, role: "controller", slot: peerSlot },
+              true,
+            );
           } else if (data.type === "bye") {
             drop();
           }
@@ -703,11 +954,13 @@ function startBrowserGame() {
 
   function connectOnlinePad(roomId, slotName, ticket) {
     let peer = null;
-    let conn = null;
+    let ctrlConn = null;
+    let inputConn = null;
     let closed = false;
     let occupied = false;
     let retryTimer = null;
     let retries = 0;
+    const session = makeToken(8);
 
     const hintEl = $("phoneControlHint");
     const retryBtn = $("remoteReconnect");
@@ -718,9 +971,30 @@ function startBrowserGame() {
     }
 
     function sendMsg(message) {
-      if (!conn || !conn.open) return;
+      if (!message) return;
+      if (message.type === "input") {
+        // Send continuous movement over unreliable unordered channel (zero head-of-line blocking).
+        const fast = inputConn?.open ? inputConn : ctrlConn;
+        if (!fast?.open) return;
+        const limit = message.urgent ? INPUT_BUFFER_LIMIT * 4 : INPUT_BUFFER_LIMIT;
+        if (getBufferedAmount(fast) > limit) return;
+        try {
+          fast.send(message);
+        } catch {}
+        return;
+      }
+      if (message.type === "pong") {
+        const fast = inputConn?.open ? inputConn : ctrlConn;
+        if (!fast?.open || getBufferedAmount(fast) > INPUT_BUFFER_LIMIT) return;
+        try {
+          fast.send(message);
+        } catch {}
+        return;
+      }
+      // Actions (start, pause, settings, hello, bye) always use reliable ordered channel.
+      if (!ctrlConn?.open) return;
       try {
-        conn.send(message);
+        ctrlConn.send(message);
       } catch {}
     }
 
@@ -736,13 +1010,31 @@ function startBrowserGame() {
     function teardown() {
       clearTimeout(retryTimer);
       try {
-        conn?.close();
+        inputConn?.close();
+      } catch {}
+      try {
+        ctrlConn?.close();
       } catch {}
       try {
         peer?.destroy();
       } catch {}
-      conn = null;
+      inputConn = null;
+      ctrlConn = null;
       peer = null;
+    }
+
+    function handleData(data) {
+      if (!data || typeof data !== "object") return;
+      if (data.type === "occupied") {
+        occupied = true;
+        setPadHint(
+          "This slot already has a phone connected. Close the other phone controller and tap Reconnect.",
+          true,
+        );
+        teardown();
+        return;
+      }
+      receive({ ...data, id: "arena", role: "game" }, true);
     }
 
     function openPeer() {
@@ -757,11 +1049,17 @@ function startBrowserGame() {
           });
           peer.on("open", () => {
             if (closed || leaving) return;
-            conn = peer.connect(roomId, {
+            ctrlConn = peer.connect(roomId, {
               reliable: true,
-              metadata: { slot: slotName, ticket },
+              serialization: "json",
+              metadata: { slot: slotName, ticket, kind: "ctrl", session },
             });
-            conn.on("open", () => {
+            inputConn = peer.connect(roomId, {
+              reliable: false,
+              serialization: "json",
+              metadata: { slot: slotName, ticket, kind: "input", session },
+            });
+            const onReady = () => {
               retries = 0;
               occupied = false;
               lastGame = Date.now();
@@ -770,23 +1068,13 @@ function startBrowserGame() {
                 false,
               );
               sendMsg({ type: "hello" });
-              sendMsg({ type: "input", input: padInput() });
+              sendPadInput(true);
               connection();
-            });
-            conn.on("data", (data) => {
-              if (!data || typeof data !== "object") return;
-              if (data.type === "occupied") {
-                occupied = true;
-                setPadHint(
-                  "This slot already has a phone connected. Close the other phone controller and tap Reconnect.",
-                  true,
-                );
-                teardown();
-                return;
-              }
-              receive({ ...data, id: "arena", role: "game" }, true);
-            });
-            conn.on("close", () => {
+            };
+            ctrlConn.on("open", onReady);
+            ctrlConn.on("data", handleData);
+            inputConn.on("data", handleData);
+            ctrlConn.on("close", () => {
               if (closed || leaving || occupied) return;
               lastGame = 0;
               clearInput();
@@ -797,7 +1085,7 @@ function startBrowserGame() {
               );
               scheduleRetry();
             });
-            conn.on("error", () => {
+            ctrlConn.on("error", () => {
               if (closed || leaving || occupied) return;
               lastGame = 0;
               clearInput();
@@ -848,7 +1136,12 @@ function startBrowserGame() {
     }
 
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && !closed && !occupied && (!conn || !conn.open)) {
+      if (
+        !document.hidden &&
+        !closed &&
+        !occupied &&
+        (!ctrlConn || !ctrlConn.open)
+      ) {
         retries = 0;
         openPeer();
       }
@@ -856,19 +1149,43 @@ function startBrowserGame() {
 
     openPeer();
   }
+  const _inBuf = {
+    blue: blank(),
+    blue2: blank(),
+    orange: blank(),
+    orange2: blank(),
+  };
   function getInput(team) {
-    const input = keyboard(team);
+    const kb = keyboard(team);
+    const input = _inBuf[team] || (_inBuf[team] = blank());
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      input[k] = kb[k];
+    }
+    input.stickX = 0;
+    input.stickY = 0;
+    input.dashTap = false;
     const now = Date.now();
+    const perfNow = performance.now();
     let newestStick = 0;
-    for (const [id, peer] of peers) {
+    for (const [pid, peer] of peers) {
       if (now - peer.time > 2200) {
-        peers.delete(id);
+        peers.delete(pid);
         continue;
       }
       if (peer.slot !== team || now - peer.inputAt > inputTimeout) continue;
-      for (const key of keys) input[key] ||= !!peer.input[key];
+      if (peer.inputPerfAt > 0) {
+        const delay = perfNow - peer.inputPerfAt;
+        if (delay >= 0 && delay < 500) {
+          perf.inputDelayMs = perf.inputDelayMs * 0.8 + delay * 0.2;
+        }
+      }
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (peer.input[k]) input[k] = true;
+      }
       if (peer.dashTapAt) {
-        input.dashTap ||= now - peer.dashTapAt < inputTimeout;
+        if (now - peer.dashTapAt < inputTimeout) input.dashTap = true;
         peer.dashTapAt = 0;
       }
       if (
@@ -1019,6 +1336,178 @@ function startBrowserGame() {
   let cars = [],
     ball = { x: CX, y: CY, vx: 0, vy: 0 };
   const carBySlot = (s) => cars.find((c) => c.slot === s);
+  const GFX_PRESETS = {
+    low: { glow: false, maxParticles: 60, maxTrail: 8, burstScale: 0.45 },
+    medium: { glow: false, maxParticles: 150, maxTrail: 14, burstScale: 0.75 },
+    high: { glow: true, maxParticles: 280, maxTrail: 24, burstScale: 1 },
+  };
+  let graphics = "medium";
+  try {
+    const savedGfx = localStorage.getItem("turbo-arena-graphics");
+    if (savedGfx && GFX_PRESETS[savedGfx]) graphics = savedGfx;
+  } catch {}
+  let bgCanvas = null;
+  let ballCanvas = null;
+  const _lastHud = {};
+  const _hudEls = {};
+  function getHudEl(id) {
+    return _hudEls[id] || (_hudEls[id] = $(id));
+  }
+  function setText(id, val) {
+    if (_lastHud[id] === val) return;
+    _lastHud[id] = val;
+    const el = getHudEl(id);
+    if (el) el.textContent = val;
+  }
+  function setWidth(id, val) {
+    const key = id + ":w";
+    if (_lastHud[key] === val) return;
+    _lastHud[key] = val;
+    const el = getHudEl(id);
+    if (el) el.style.width = val;
+  }
+  function invalidateCaches() {
+    bgCanvas = null;
+    ballCanvas = null;
+  }
+  function buildBgCache() {
+    const off = document.createElement("canvas");
+    off.width = W;
+    off.height = H;
+    const g = off.getContext("2d");
+    const useGlow = graphics !== "low";
+    g.fillStyle = "#07101d";
+    g.fillRect(0, 0, W, H);
+    for (let x = 15; x < W; x += 24) {
+      g.fillStyle = x < CX ? "#49e4ff" : "#ff9a51";
+      g.globalAlpha = 0.11 + 0.08 * Math.sin(x * 2.1);
+      g.fillRect(x, 12, 13, 14);
+      g.fillRect(x, H - 26, 13, 14);
+    }
+    g.globalAlpha = 1;
+    g.save();
+    g.beginPath();
+    g.roundRect(L, T, R - L, B - T, CORNER);
+    g.clip();
+    g.fillStyle = "#0e323a";
+    g.fillRect(L, T, R - L, B - T);
+    for (let i = 0; i < 10; i++) {
+      g.fillStyle = i % 2 ? "#123840" : "#10313a";
+      g.fillRect(L + (i * (R - L)) / 10, T, (R - L) / 10, B - T);
+    }
+    g.restore();
+    g.strokeStyle = "#3f757d";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.roundRect(L, T, R - L, B - T, CORNER);
+    g.stroke();
+    g.strokeStyle = "#52848a";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(CX, T);
+    g.lineTo(CX, B);
+    g.stroke();
+    g.beginPath();
+    g.arc(CX, CY, CENTER_R, 0, TAU);
+    g.stroke();
+    g.fillStyle = "#52848a";
+    g.beginPath();
+    g.arc(CX, CY, 4, 0, TAU);
+    g.fill();
+    for (const [x, c, sign] of [
+      [L, "#49e4ff", 1],
+      [R, "#ff9a51", -1],
+    ]) {
+      g.fillStyle = sign === 1 ? "#163c50" : "#4a302a";
+      g.fillRect(sign === 1 ? x - 45 : x, G1, 45, G2 - G1);
+      g.strokeStyle = c;
+      g.lineWidth = 3;
+      g.strokeRect(sign === 1 ? x - 45 : x, G1, 45, G2 - G1);
+      g.globalAlpha = 0.32;
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let y = G1 + 10; y < G2; y += 10) {
+        g.moveTo(x, y);
+        g.lineTo(x - sign * 45, y);
+      }
+      for (let dx = 8; dx < 45; dx += 8) {
+        g.moveTo(x - sign * dx, G1);
+        g.lineTo(x - sign * dx, G2);
+      }
+      g.stroke();
+      g.globalAlpha = 1;
+      g.strokeStyle = "#49727d";
+      g.lineWidth = 2;
+      g.strokeRect(
+        sign === 1 ? x : x - PEN_W,
+        CY - PEN_H / 2,
+        PEN_W,
+        PEN_H,
+      );
+      if (useGlow) {
+        g.shadowColor = c;
+        g.shadowBlur = 10;
+      }
+      g.strokeStyle = c;
+      g.lineWidth = 3;
+      g.beginPath();
+      if (sign === 1) {
+        g.moveTo(L + CORNER, T);
+        g.arc(L + CORNER, T + CORNER, CORNER, -Math.PI / 2, Math.PI, true);
+        g.lineTo(L, G1);
+        g.moveTo(L, G2);
+        g.lineTo(L, B - CORNER);
+        g.arc(L + CORNER, B - CORNER, CORNER, Math.PI, Math.PI / 2, true);
+      } else {
+        g.moveTo(R - CORNER, T);
+        g.arc(R - CORNER, T + CORNER, CORNER, -Math.PI / 2, 0, false);
+        g.lineTo(R, G1);
+        g.moveTo(R, G2);
+        g.lineTo(R, B - CORNER);
+        g.arc(R - CORNER, B - CORNER, CORNER, 0, Math.PI / 2, false);
+      }
+      g.stroke();
+      g.shadowBlur = 0;
+      g.fillStyle = c;
+      g.beginPath();
+      g.arc(x, G1, 5, 0, TAU);
+      g.arc(x, G2, 5, 0, TAU);
+      g.fill();
+    }
+    g.font = "900 26px system-ui";
+    g.textAlign = "center";
+    g.fillStyle = "#d5ffff12";
+    g.fillText("TURBO-ARENA", CX, CY + 8);
+    g.font = "700 11px system-ui";
+    g.fillText("CAR FOOTBALL", CX, CY + 26);
+    bgCanvas = off;
+  }
+  function buildBallCache() {
+    const pad = 16;
+    const size = (BR + pad) * 2;
+    const off = document.createElement("canvas");
+    off.width = size;
+    off.height = size;
+    const g = off.getContext("2d");
+    const cx = size / 2;
+    const cy = size / 2;
+    if (graphics !== "low") {
+      g.shadowColor = "#e1f7ff";
+      g.shadowBlur = 12;
+    }
+    const grad = g.createRadialGradient(cx - 4, cy - 5, 1, cx, cy, BR);
+    grad.addColorStop(0, "#fff");
+    grad.addColorStop(1, "#91aab8");
+    g.beginPath();
+    g.arc(cx, cy, BR, 0, TAU);
+    g.fillStyle = grad;
+    g.fill();
+    g.shadowBlur = 0;
+    g.strokeStyle = "#f4ffff";
+    g.lineWidth = 1.5;
+    g.stroke();
+    ballCanvas = off;
+  }
   function applyArena(two) {
     const a = ARENAS[two ? "2v2" : "1v1"];
     W = a.W;
@@ -1040,6 +1529,7 @@ function startBrowserGame() {
       canvas.height = H;
     }
     pads = a.pads.map(([x, y]) => ({ x, y, cd: 0 }));
+    invalidateCaches();
   }
   applyArena(false);
   cars = activeSlots().map(makeCar);
@@ -1065,48 +1555,85 @@ function startBrowserGame() {
     t = Math.max(0, Math.ceil(t));
     return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
   }
-  function sendState() {
-    if (!isPad)
-      post("state", {
-        state: {
-          phase,
-          mode: matchMode,
-          duration: Number($("duration").value) || 90,
-          blue,
-          orange,
-          time,
-          blueBoost: carBySlot("blue")?.boost ?? 100,
-          blue2Boost: carBySlot("blue2")?.boost ?? 100,
-          orangeBoost: carBySlot("orange")?.boost ?? 100,
-          orange2Boost: carBySlot("orange2")?.boost ?? 100,
-        },
-      });
+  function sendState(force = false) {
+    if (isPad) return;
+    const now = performance.now();
+    if (!force && now - lastStatePushAt < 95) return;
+    lastStatePushAt = now;
+    post("state", {
+      state: {
+        phase,
+        mode: matchMode,
+        duration: Number($("duration").value) || 90,
+        blue,
+        orange,
+        time,
+        rtt: perf.rtt !== null ? Math.round(perf.rtt) : null,
+        blueBoost: carBySlot("blue")?.boost ?? 100,
+        blue2Boost: carBySlot("blue2")?.boost ?? 100,
+        orangeBoost: carBySlot("orange")?.boost ?? 100,
+        orange2Boost: carBySlot("orange2")?.boost ?? 100,
+      },
+    });
   }
   function hud() {
-    $("blueScore").textContent = blue;
-    $("orangeScore").textContent = orange;
-    $("clock").textContent = overtime ? "OT " + fmt(time) : fmt(time);
-    $("phaseLabel").textContent =
+    setText("blueScore", String(blue));
+    setText("orangeScore", String(orange));
+    setText("clock", overtime ? "OT " + fmt(time) : fmt(time));
+    setText(
+      "phaseLabel",
       phase === "playing"
         ? overtime
           ? "GOLDEN GOAL"
           : "LIVE"
-        : phase.toUpperCase();
+        : phase.toUpperCase(),
+    );
     const two = is2v2Mode(matchMode);
-    for (const [team, s1, s2] of [
-      ["blue", "blue", "blue2"],
-      ["orange", "orange", "orange2"],
-    ]) {
-      const c1 = carBySlot(s1)?.boost ?? 100;
-      const c2 = carBySlot(s2)?.boost ?? 100;
-      if (two) {
-        $(team + "Boost").textContent =
-          Math.round(c1) + "% · " + Math.round(c2) + "%";
-        $(team + "Bar").style.width = (c1 + c2) / 2 + "%";
-      } else {
-        $(team + "Boost").textContent = Math.round(c1) + "%";
-        $(team + "Bar").style.width = c1 + "%";
-      }
+    const b1 = carBySlot("blue")?.boost ?? 100;
+    const b2 = carBySlot("blue2")?.boost ?? 100;
+    const o1 = carBySlot("orange")?.boost ?? 100;
+    const o2 = carBySlot("orange2")?.boost ?? 100;
+    if (two) {
+      setText("blueBoost", Math.round(b1) + "% · " + Math.round(b2) + "%");
+      setWidth("blueBar", Math.round((b1 + b2) / 2) + "%");
+      setText("orangeBoost", Math.round(o1) + "% · " + Math.round(o2) + "%");
+      setWidth("orangeBar", Math.round((o1 + o2) / 2) + "%");
+    } else {
+      setText("blueBoost", Math.round(b1) + "%");
+      setWidth("blueBar", Math.round(b1) + "%");
+      setText("orangeBoost", Math.round(o1) + "%");
+      setWidth("orangeBar", Math.round(o1) + "%");
+    }
+  }
+  function updatePerfHud(now) {
+    if (!perf.showHud || isPad || now - perf.lastHudAt < 250) return;
+    perf.lastHudAt = now;
+    let connected = 0;
+    for (const s of ALL_SLOTS) if (live(s)) connected++;
+    const maxSlots = is2v2Mode(matchMode) ? 4 : 2;
+    setText("pfFps", String(Math.round(perf.fps)));
+    setText("pfFrame", perf.frameMs.toFixed(1) + "ms");
+    setText("pfRtt", perf.rtt !== null ? Math.round(perf.rtt) + "ms" : "--");
+    setText("pfJitter", perf.rtt !== null ? perf.jitter.toFixed(1) + "ms" : "--");
+    setText("pfQueue", perf.queueBytes + "B");
+    setText("pfStale", String(perf.stalePackets));
+    setText("pfInDelay", perf.inputDelayMs.toFixed(1) + "ms");
+    setText("pfPads", connected + "/" + maxSlots);
+  }
+  function togglePerfHud() {
+    perf.showHud = !perf.showHud;
+    const el = $("perfHud");
+    const btn = $("perfToggle");
+    if (el) el.hidden = !perf.showHud;
+    if (btn) {
+      btn.setAttribute("aria-pressed", String(perf.showHud));
+      btn.textContent = perf.showHud
+        ? "Hide performance HUD (G)"
+        : "Show performance HUD (G)";
+    }
+    if (perf.showHud) {
+      perf.lastHudAt = 0;
+      updatePerfHud(performance.now());
     }
   }
   function announce(text, color = "#49e4ff") {
@@ -1191,7 +1718,7 @@ function startBrowserGame() {
     hud();
     if (typeof syncQrLayout === "function") syncQrLayout();
     connection();
-    sendState();
+    sendState(true);
   }
   function startMatch() {
     if (isPad) return;
@@ -1212,7 +1739,7 @@ function startBrowserGame() {
     lockSetup(true);
     kickoff();
     hud();
-    sendState();
+    sendState(true);
     connection();
   }
   function togglePause() {
@@ -1233,7 +1760,7 @@ function startBrowserGame() {
       $("pause").textContent = "Resume";
     }
     hud();
-    sendState();
+    sendState(true);
   }
   function finish() {
     phase = "over";
@@ -1255,7 +1782,7 @@ function startBrowserGame() {
     );
     sfx("end");
     hud();
-    sendState();
+    sendState(true);
   }
   function scoreGoal(team) {
     if (phase !== "playing") return;
@@ -1272,7 +1799,7 @@ function startBrowserGame() {
     );
     sfx("goal");
     hud();
-    sendState();
+    sendState(true);
   }
   function sfx(type) {
     if (!sound || !audio) return;
@@ -1309,20 +1836,22 @@ function startBrowserGame() {
     } catch {}
   }
   function burst(x, y, color, n, speed) {
-    for (let i = 0; i < n; i++) {
-      let a = Math.random() * TAU,
+    const preset = GFX_PRESETS[graphics] || GFX_PRESETS.medium;
+    const count = Math.max(2, Math.round(n * preset.burstScale));
+    for (let i = 0; i < count; i++) {
+      if (particles.length >= preset.maxParticles) break;
+      const a = Math.random() * TAU,
         v = Math.random() * speed;
       particles.push({
         x,
         y,
         vx: Math.cos(a) * v,
         vy: Math.sin(a) * v,
-        life: 0.25 + Math.random() * 0.65,
+        life: 0.25 + Math.random() * 0.55,
         color,
-        r: 1 + Math.random() * 3,
+        r: 1 + Math.random() * 2.8,
       });
     }
-    if (particles.length > 300) particles.splice(0, particles.length - 300);
   }
   function clampToCorner(e, r, restitution, cornerBounce = false) {
     const cx = e.x < L + CORNER ? L + CORNER : e.x > R - CORNER ? R - CORNER : null;
@@ -1358,9 +1887,13 @@ function startBrowserGame() {
     }
     return true;
   }
+  const _botPred = { x: 0, y: 0, vx: 0, vy: 0 };
+  const _botTarget = { x: 0, y: 0, vx: 0, vy: 0 };
+  const _goalSamples = [0, 0, 0, 0, 0];
   function botInput(c) {
-    const s = blank(),
-      dir = c.team === "blue" ? 1 : -1,
+    const s = c.botInput || (c.botInput = blank());
+    s.up = s.down = s.left = s.right = s.boost = s.dash = false;
+    const dir = c.team === "blue" ? 1 : -1,
       ownGoalX = c.team === "blue" ? L : R,
       enemyGoalX = c.team === "blue" ? R : L,
       dx = ball.x - c.x,
@@ -1369,42 +1902,52 @@ function startBrowserGame() {
 
     // Light ball prediction so the bot intercepts moving shots instead of trailing behind.
     const predT = clamp(dist / 430, 0, 0.36);
-    const pred = {
-      x: clamp(ball.x + ball.vx * predT, L + BR, R - BR),
-      y: clamp(ball.y + ball.vy * predT, T + BR, B - BR),
-      vx: 0,
-      vy: 0,
-    };
-    clampToCorner(pred, BR, 0);
-    const bx = pred.x,
-      by = pred.y;
+    _botPred.x = clamp(ball.x + ball.vx * predT, L + BR, R - BR);
+    _botPred.y = clamp(ball.y + ball.vy * predT, T + BR, B - BR);
+    _botPred.vx = 0;
+    _botPred.vy = 0;
+    clampToCorner(_botPred, BR, 0);
+    const bx = _botPred.x,
+      by = _botPred.y;
 
     // 2v2 role split: closest teammate attacks, farther teammate guards behind the play.
-    const mate = cars.find((o) => o.team === c.team && o.slot !== c.slot);
-    const mateDist = mate
-      ? Math.hypot(bx - mate.x, by - mate.y)
-      : Infinity;
+    let mate = null;
+    for (let i = 0; i < cars.length; i++) {
+      const o = cars[i];
+      if (o.team === c.team && o.slot !== c.slot) {
+        mate = o;
+        break;
+      }
+    }
+    const mateDist = mate ? Math.hypot(bx - mate.x, by - mate.y) : Infinity;
     const isSupport =
       !!mate &&
       dist > mateDist + 45 &&
       (c.team === "blue" ? bx > CX - 60 : bx < CX + 60);
 
     // Pick the clearest open target in the enemy goal mouth (dodge any defender/AFK goalie).
-    const enemies = cars.filter((o) => o.team !== c.team);
+    _goalSamples[0] = G1 + 26;
+    _goalSamples[1] = G1 + 48;
+    _goalSamples[2] = CY;
+    _goalSamples[3] = G2 - 48;
+    _goalSamples[4] = G2 - 26;
     let aimY = CY;
     let bestClear = -1;
-    const samples = [G1 + 26, G1 + 48, CY, G2 - 48, G2 - 26];
-    for (const cy of samples) {
+    for (let si = 0; si < 5; si++) {
+      const cy = _goalSamples[si];
       const lx = enemyGoalX - bx,
         ly = cy - by,
         lenSq = lx * lx + ly * ly || 1;
       let minClear = 999;
-      for (const e of enemies) {
+      for (let ei = 0; ei < cars.length; ei++) {
+        const e = cars[ei];
+        if (e.team === c.team) continue;
         const t = clamp(((e.x - bx) * lx + (e.y - by) * ly) / lenSq, 0, 1);
         if (t > 0.05 && t < 0.98) {
           const px = bx + lx * t,
             py = by + ly * t;
-          minClear = Math.min(minClear, Math.hypot(e.x - px, e.y - py));
+          const clr = Math.hypot(e.x - px, e.y - py);
+          if (clr < minClear) minClear = clr;
         }
       }
       // Prefer open corners while breaking ties slightly toward the center.
@@ -1525,10 +2068,13 @@ function startBrowserGame() {
       );
     }
 
-    const target = { x: tx, y: ty, vx: 0, vy: 0 };
-    clampToCorner(target, 28, 0);
-    tx = target.x;
-    ty = target.y;
+    _botTarget.x = tx;
+    _botTarget.y = ty;
+    _botTarget.vx = 0;
+    _botTarget.vy = 0;
+    clampToCorner(_botTarget, 28, 0);
+    tx = _botTarget.x;
+    ty = _botTarget.y;
 
     const targetDist = Math.hypot(tx - c.x, ty - c.y);
     const err = angleDiff(Math.atan2(ty - c.y, tx - c.x), c.a);
@@ -1594,20 +2140,21 @@ function startBrowserGame() {
     c.cool = Math.max(0, c.cool - dt);
     const speed = Math.hypot(c.vx, c.vy);
     let throttle = Number(input.up) - Number(input.down);
-    let driveLimit = 305;
+    let driveLimit = 325;
 
     if (input.stickX || input.stickY) {
       const strength = Math.min(1, Math.hypot(input.stickX, input.stickY));
       const target = Math.atan2(input.stickY, input.stickX);
       const error = angleDiff(target, c.a);
-      const turnStep = (5.8 - Math.min(speed / 305, 1) * 1.8) * dt;
+      // Faster low-speed bite and crisper high-speed turn response for mobile thumbstick.
+      const turnStep = (7.4 - Math.min(speed / 340, 1) * 1.9) * dt;
       c.a += clamp(error, -turnStep, turnStep);
-      throttle = strength * Math.max(0.14, Math.cos(error));
-      driveLimit = 80 + strength * 225;
+      throttle = strength * Math.max(0.28, Math.cos(error));
+      driveLimit = 95 + strength * 230;
     } else {
       const turn = Number(input.right) - Number(input.left);
       c.a +=
-        turn * (2.9 + Math.min(speed / 270, 1) * 1.05) * dt * difficultyScale;
+        turn * (3.6 + Math.min(speed / 260, 1) * 1.1) * dt * difficultyScale;
     }
 
     const fx = Math.cos(c.a),
@@ -1615,22 +2162,25 @@ function startBrowserGame() {
       sx = -fy,
       sy = fx;
     let forward = c.vx * fx + c.vy * fy;
-    const side = (c.vx * sx + c.vy * sy) * Math.exp(-8 * dt);
+    // Tighter lateral grip reduces sloppy drift delay on quick direction changes.
+    const side = (c.vx * sx + c.vy * sy) * Math.exp(-11 * dt);
     const boost = input.boost && c.boost > 1;
     c.boosting = boost;
-    c.boost = clamp(c.boost + (boost ? -35 : 7) * dt, 0, 100);
+    c.boost = clamp(c.boost + (boost ? -34 : 8) * dt, 0, 100);
+    // Snappier acceleration + 1.75x counter-braking when reversing direction.
+    const braking = throttle * forward < -5;
+    const accel = (braking ? 980 : 560) * difficultyScale;
     forward +=
-      (throttle * 460 * difficultyScale + (boost ? 510 * difficultyScale : 0)) *
-      dt;
-    forward *= Math.exp(-(throttle || boost ? 0.65 : 1.8) * dt);
-    let maxSpeed = (boost ? 470 : driveLimit) * difficultyScale;
-    if (c.cool > 1)
-      maxSpeed = Math.max(maxSpeed, (600 * difficultyScale * c.cool) / 1.35);
-    forward = clamp(forward, -170 * difficultyScale, maxSpeed);
+      (throttle * accel + (boost ? 610 * difficultyScale : 0)) * dt;
+    forward *= Math.exp(-(throttle || boost ? 0.62 : 2.1) * dt);
+    let maxSpeed = (boost ? 495 : driveLimit) * difficultyScale;
+    if (c.cool > 0.95)
+      maxSpeed = Math.max(maxSpeed, (620 * difficultyScale * c.cool) / 1.25);
+    forward = clamp(forward, -185 * difficultyScale, maxSpeed);
 
     if ((input.dashTap || (input.dash && !c.dashHeld)) && c.cool <= 0) {
-      forward = Math.min(600, Math.max(forward, 150) + 260 * difficultyScale);
-      c.cool = 1.35;
+      forward = Math.min(620, Math.max(forward, 165) + 275 * difficultyScale);
+      c.cool = 1.25;
       burst(c.x, c.y, c.team === "blue" ? "#49e4ff" : "#ff9a51", 12, 120);
       if (!isBot) sfx("dash");
     }
@@ -1650,9 +2200,10 @@ function startBrowserGame() {
         c.vy *= -0.45;
       }
     }
-    if (boost || speed > 340) {
+    const maxTrail = (GFX_PRESETS[graphics] || GFX_PRESETS.medium).maxTrail;
+    if ((boost || speed > 340) && maxTrail > 0) {
       c.trail.push({ x: c.x - fx * 19, y: c.y - fy * 19, life: 0.25 });
-      if (c.trail.length > 24) c.trail.shift();
+      if (c.trail.length > maxTrail) c.trail.shift();
     }
     for (const p of pads) {
       if (
@@ -1721,17 +2272,29 @@ function startBrowserGame() {
     if (inMouth && ball.x > R + BR) scoreGoal("blue");
   }
   function step(dt) {
-    for (const p of particles) {
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
+    // In-place particle compaction (zero array allocations per substep).
+    let pw = 0;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
       p.life -= dt;
+      if (p.life > 0) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        particles[pw++] = p;
+      }
     }
-    particles = particles.filter((p) => p.life > 0);
+    particles.length = pw;
     shake *= Math.exp(-8 * dt);
     flash = Math.max(0, flash - dt);
-    for (const c of cars) {
-      for (const tr of c.trail) tr.life -= dt;
-      c.trail = c.trail.filter((t) => t.life > 0);
+    for (let ci = 0; ci < cars.length; ci++) {
+      const trs = cars[ci].trail;
+      let tw = 0;
+      for (let ti = 0; ti < trs.length; ti++) {
+        const tr = trs[ti];
+        tr.life -= dt;
+        if (tr.life > 0) trs[tw++] = tr;
+      }
+      trs.length = tw;
     }
     if (phase === "countdown") {
       const old = Math.ceil(countdown);
@@ -1756,10 +2319,25 @@ function startBrowserGame() {
     }
     if (phase !== "playing") return;
     time = Math.max(0, time - dt);
-    for (const p of pads) p.cd = Math.max(0, p.cd - dt);
-    for (const c of cars) {
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i].cd > 0) pads[i].cd = Math.max(0, pads[i].cd - dt);
+    }
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
       const bot = isBotSlot(c.slot);
-      moveCar(c, bot ? botInput(c) : getInput(c.slot), dt, bot);
+      let inp;
+      if (bot) {
+        // Run bot AI at 30 Hz (4x fewer evaluations than 120 Hz) while physics stays full-rate.
+        c.botTimer = (c.botTimer || 0) - dt;
+        if (c.botTimer <= 0 || !c.botInput) {
+          c.botInput = botInput(c);
+          c.botTimer = 1 / 30;
+        }
+        inp = c.botInput;
+      } else {
+        inp = getInput(c.slot);
+      }
+      moveCar(c, inp, dt, bot);
     }
     for (let i = 0; i < cars.length; i++) {
       for (let j = i + 1; j < cars.length; j++) {
@@ -1814,93 +2392,18 @@ function startBrowserGame() {
     ctx.stroke();
   }
   function drawField() {
-    ctx.fillStyle = "#07101d";
-    ctx.fillRect(0, 0, W, H);
-    for (let x = 15; x < W; x += 24) {
-      const color = x < CX ? "#49e4ff" : "#ff9a51";
-      ctx.fillStyle = color;
-      ctx.globalAlpha = 0.11 + 0.08 * Math.sin(x * 2.1);
-      ctx.fillRect(x, 12, 13, 14);
-      ctx.fillRect(x, H - 26, 13, 14);
+    if (!bgCanvas || bgCanvas.width !== W || bgCanvas.height !== H) {
+      buildBgCache();
     }
-    ctx.globalAlpha = 1;
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(L, T, R - L, B - T, CORNER);
-    ctx.clip();
-    ctx.fillStyle = "#0e323a";
-    ctx.fillRect(L, T, R - L, B - T);
-    for (let i = 0; i < 10; i++) {
-      ctx.fillStyle = i % 2 ? "#123840" : "#10313a";
-      ctx.fillRect(L + (i * (R - L)) / 10, T, (R - L) / 10, B - T);
-    }
-    ctx.restore();
-    ctx.strokeStyle = "#3f757d";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(L, T, R - L, B - T, CORNER);
-    ctx.stroke();
-    line(CX, T, CX, B, "#52848a", 2);
-    circle(CX, CY, CENTER_R, null, "#52848a", 2);
-    circle(CX, CY, 4, "#52848a");
-    for (const [x, c, sign] of [
-      [L, "#49e4ff", 1],
-      [R, "#ff9a51", -1],
-    ]) {
-      ctx.fillStyle = sign === 1 ? "#163c50" : "#4a302a";
-      ctx.fillRect(sign === 1 ? x - 45 : x, G1, 45, G2 - G1);
-      ctx.strokeStyle = c;
-      ctx.lineWidth = 3;
-      ctx.strokeRect(sign === 1 ? x - 45 : x, G1, 45, G2 - G1);
-      ctx.globalAlpha = 0.32;
-      for (let y = G1 + 10; y < G2; y += 10) line(x, y, x - sign * 45, y, c);
-      for (let dx = 8; dx < 45; dx += 8)
-        line(x - sign * dx, G1, x - sign * dx, G2, c);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = "#49727d";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(
-        sign === 1 ? x : x - PEN_W,
-        CY - PEN_H / 2,
-        PEN_W,
-        PEN_H,
-      );
-      ctx.shadowColor = c;
-      ctx.shadowBlur = 10;
-      ctx.strokeStyle = c;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      if (sign === 1) {
-        ctx.moveTo(L + CORNER, T);
-        ctx.arc(L + CORNER, T + CORNER, CORNER, -Math.PI / 2, Math.PI, true);
-        ctx.lineTo(L, G1);
-        ctx.moveTo(L, G2);
-        ctx.lineTo(L, B - CORNER);
-        ctx.arc(L + CORNER, B - CORNER, CORNER, Math.PI, Math.PI / 2, true);
-      } else {
-        ctx.moveTo(R - CORNER, T);
-        ctx.arc(R - CORNER, T + CORNER, CORNER, -Math.PI / 2, 0, false);
-        ctx.lineTo(R, G1);
-        ctx.moveTo(R, G2);
-        ctx.lineTo(R, B - CORNER);
-        ctx.arc(R - CORNER, B - CORNER, CORNER, 0, Math.PI / 2, false);
-      }
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      circle(x, G1, 5, c);
-      circle(x, G2, 5, c);
-    }
-    ctx.font = "900 26px system-ui";
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#d5ffff12";
-    ctx.fillText("TURBO-ARENA", CX, CY + 8);
-    ctx.font = "700 11px system-ui";
-    ctx.fillText("CAR FOOTBALL", CX, CY + 26);
-    for (const p of pads) {
-      ctx.save();
+    ctx.drawImage(bgCanvas, 0, 0);
+    const useGlow = graphics === "high";
+    for (let i = 0; i < pads.length; i++) {
+      const p = pads[i];
       const active = p.cd <= 0;
-      ctx.shadowColor = "#49e4ff";
-      ctx.shadowBlur = active ? 14 : 0;
+      if (useGlow && active) {
+        ctx.shadowColor = "#49e4ff";
+        ctx.shadowBlur = 12;
+      }
       circle(
         p.x,
         p.y,
@@ -1909,15 +2412,18 @@ function startBrowserGame() {
         active ? "#49e4ff" : "#3a5060",
         2,
       );
+      if (useGlow) ctx.shadowBlur = 0;
       if (active) {
         circle(p.x, p.y, 4.5, "#e6fbff");
       }
-      ctx.restore();
     }
   }
   function drawCar(c) {
     const color = c.team === "blue" ? "#49e4ff" : "#ff9a51";
-    for (const t of c.trail) {
+    const useGlow = graphics === "high";
+    const trs = c.trail;
+    for (let i = 0; i < trs.length; i++) {
+      const t = trs[i];
       ctx.globalAlpha = t.life * 2;
       circle(t.x, t.y, 5, color);
     }
@@ -1926,15 +2432,19 @@ function startBrowserGame() {
     ctx.translate(c.x, c.y);
     ctx.rotate(c.a);
     if (c.boosting) {
-      const grad = ctx.createLinearGradient(-50, 0, -18, 0);
-      grad.addColorStop(0, "#ffffff00");
-      grad.addColorStop(0.5, color);
-      grad.addColorStop(1, "#fff");
-      ctx.fillStyle = grad;
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.85;
       ctx.beginPath();
       ctx.moveTo(-19, -8);
-      ctx.lineTo(-49 - Math.random() * 12, 0);
+      ctx.lineTo(-47 - Math.random() * 11, 0);
       ctx.lineTo(-19, 8);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#fff";
+      ctx.beginPath();
+      ctx.moveTo(-19, -4);
+      ctx.lineTo(-33 - Math.random() * 6, 0);
+      ctx.lineTo(-19, 4);
       ctx.fill();
     }
     ctx.fillStyle = "#02050b";
@@ -1942,10 +2452,12 @@ function startBrowserGame() {
     ctx.fillRect(7, -17, 11, 7);
     ctx.fillRect(-17, 10, 11, 7);
     ctx.fillRect(7, 10, 11, 7);
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 12;
+    if (useGlow) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 12;
+    }
     rect(-22, -12, 44, 24, 6, color);
-    ctx.shadowBlur = 0;
+    if (useGlow) ctx.shadowBlur = 0;
     rect(-7, -9, 14, 18, 4, "#112538");
     if (c.slot.endsWith("2")) {
       rect(8, -2, 12, 4, 2, "#ffffffb8");
@@ -1975,26 +2487,15 @@ function startBrowserGame() {
       ctx.fillStyle = "#ffffff33";
       ctx.fillRect(c.x - 15, c.y + 23, 30, 2);
       ctx.fillStyle = color;
-      ctx.fillRect(c.x - 15, c.y + 23, 30 * (1 - c.cool / 1.35), 2);
+      ctx.fillRect(c.x - 15, c.y + 23, 30 * (1 - c.cool / 1.25), 2);
     }
   }
   function drawBall() {
+    if (!ballCanvas) buildBallCache();
     circle(ball.x + 3, ball.y + 5, BR, "#05101999");
+    const half = ballCanvas.width / 2;
+    ctx.drawImage(ballCanvas, ball.x - half, ball.y - half);
     ctx.save();
-    ctx.shadowColor = "#e1f7ff";
-    ctx.shadowBlur = 12;
-    const g = ctx.createRadialGradient(
-      ball.x - 4,
-      ball.y - 5,
-      1,
-      ball.x,
-      ball.y,
-      BR,
-    );
-    g.addColorStop(0, "#fff");
-    g.addColorStop(1, "#91aab8");
-    circle(ball.x, ball.y, BR, g, "#f4ffff", 1.5);
-    ctx.shadowBlur = 0;
     ctx.translate(ball.x, ball.y);
     ctx.rotate((ball.x + ball.y) * 0.025);
     ctx.beginPath();
@@ -2007,26 +2508,31 @@ function startBrowserGame() {
     ctx.closePath();
     ctx.fillStyle = "#24394b";
     ctx.fill();
+    ctx.strokeStyle = "#506779";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
     for (let i = 0; i < 5; i++) {
       const a = (i * TAU) / 5 - Math.PI / 2;
-      line(
-        Math.cos(a) * 5,
-        Math.sin(a) * 5,
-        Math.cos(a) * 12,
-        Math.sin(a) * 12,
-        "#506779",
-      );
+      ctx.moveTo(Math.cos(a) * 5, Math.sin(a) * 5);
+      ctx.lineTo(Math.cos(a) * 12, Math.sin(a) * 12);
     }
+    ctx.stroke();
     ctx.restore();
   }
   function draw() {
     ctx.save();
-    ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+    if (shake > 0.05) {
+      ctx.translate(
+        (Math.random() - 0.5) * shake,
+        (Math.random() - 0.5) * shake,
+      );
+    }
     drawField();
-    for (const c of cars) drawCar(c);
+    for (let i = 0; i < cars.length; i++) drawCar(cars[i]);
     drawBall();
-    for (const p of particles) {
-      ctx.globalAlpha = Math.min(1, p.life * 2);
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      ctx.globalAlpha = p.life < 0.5 ? p.life * 2 : 1;
       circle(p.x, p.y, p.r, p.color);
     }
     ctx.globalAlpha = 1;
@@ -2039,16 +2545,32 @@ function startBrowserGame() {
       ctx.fillRect(0, 0, W, H);
     }
   }
+  const FIXED_DT = 1 / 120;
+  let accumulator = 0;
   function frame(now) {
-    const dt = Math.min(0.05, (now - (lastFrame || now)) / 1000);
+    if (!lastFrame) lastFrame = now;
+    const rawMs = now - lastFrame;
     lastFrame = now;
+    const dt = Math.min(0.05, rawMs / 1000);
+    if (!perf.fpsStart) perf.fpsStart = now;
+    perf.fpsFrames++;
+    perf.frameMs = perf.frameMs ? perf.frameMs * 0.9 + rawMs * 0.1 : rawMs;
+    if (now - perf.fpsStart >= 500) {
+      perf.fps = (perf.fpsFrames * 1000) / (now - perf.fpsStart);
+      perf.fpsFrames = 0;
+      perf.fpsStart = now;
+    }
     if (phase !== "paused") {
-      let rem = dt;
-      while (rem > 0) {
-        const part = Math.min(rem, 1 / 120);
-        step(part);
-        rem -= part;
+      accumulator += dt;
+      let steps = 0;
+      while (accumulator >= FIXED_DT && steps < 6) {
+        step(FIXED_DT);
+        accumulator -= FIXED_DT;
+        steps++;
       }
+      if (steps === 6) accumulator = 0;
+    } else {
+      accumulator = 0;
     }
     draw();
     if (now - lastSync > 100) {
@@ -2056,6 +2578,12 @@ function startBrowserGame() {
       sendState();
       lastSync = now;
     }
+    if (connDirty && now - lastConnDomAt >= 200) {
+      lastConnDomAt = now;
+      connDirty = false;
+      connection();
+    }
+    updatePerfHud(now);
     requestAnimationFrame(frame);
   }
   function controllerUrl(team) {
@@ -2266,7 +2794,7 @@ function startBrowserGame() {
       }
       if (typeof syncQrLayout === "function") syncQrLayout();
       connection();
-      sendState();
+      sendState(true);
     };
     $("copy1").onclick = async () => {
       try {
@@ -2295,8 +2823,20 @@ function startBrowserGame() {
         $("duration").value = String(time);
         hud();
       }
-      sendState();
+      sendState(true);
     };
+    $("graphics").value = graphics;
+    $("graphics").onchange = () => {
+      const next = $("graphics").value;
+      if (GFX_PRESETS[next]) {
+        graphics = next;
+        try {
+          localStorage.setItem("turbo-arena-graphics", graphics);
+        } catch {}
+        invalidateCaches();
+      }
+    };
+    $("perfToggle").onclick = togglePerfHud;
     requestAnimationFrame(frame);
   }
   let syncQrLayout = null;
@@ -2483,11 +3023,18 @@ function startBrowserGame() {
   if (!isPad) setupPhonePairing();
   post("hello");
   connection();
-  setInterval(() => {
-    if (isPad) post("input", { input: padInput() });
-    else sendState();
-    connection();
-  }, 300);
+  if (isPad) {
+    // 50ms controller heartbeat paired with 300ms server inputTimeout.
+    setInterval(() => {
+      sendPadInput(false);
+    }, HEARTBEAT_MS);
+    setInterval(connection, 250);
+  } else {
+    setInterval(() => {
+      sendState(true);
+      connection();
+    }, 300);
+  }
 }
 
 // Optional LAN host. Run "node script.js" and open the printed address on the Mac.
@@ -2604,7 +3151,17 @@ function startLanHost() {
         const n = message.input[k];
         input[k] = Number.isFinite(n) ? Math.max(-1, Math.min(n, 1)) : 0;
       }
-      deliver("game", { ...from, type: "input", input });
+      const extra = {};
+      if (Number.isFinite(message.seq)) extra.seq = message.seq;
+      if (Number.isFinite(message.dashSeq)) extra.dashSeq = message.dashSeq;
+      deliver("game", { ...from, type: "input", input, ...extra });
+    } else if (message.type === "pong" && Number.isFinite(message.t)) {
+      deliver("game", {
+        ...from,
+        type: "pong",
+        t: message.t,
+        seq: message.seq,
+      });
     }
   }
   const server = http.createServer(async (req, res) => {

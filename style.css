@@ -1199,3 +1199,58 @@ footer {
 .hero h1 em {
   color: var(--cyan);
 }
+
+.perf-toggle-btn {
+  width: 100%;
+  margin-top: 10px;
+  font-size: 12px;
+  padding: 8px 10px;
+}
+.perf-toggle-btn[aria-pressed="true"] {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: #143248;
+}
+.perf-hud {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 3px 10px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: #060d1acc;
+  border: 1px solid #2b4a66;
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.perf-hud > div {
+  display: flex;
+  gap: 4px;
+  align-items: baseline;
+  font-size: 10px;
+  line-height: 1.25;
+}
+.perf-hud span {
+  color: #7ea0be;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+.perf-hud b {
+  color: #dff6ff;
+  font-weight: 800;
+}
+@media (max-width: 620px) {
+  .perf-hud {
+    grid-template-columns: repeat(2, auto);
+    gap: 2px 8px;
+    padding: 4px 7px;
+  }
+  .perf-hud > div {
+    font-size: 9px;
+  }
+}
