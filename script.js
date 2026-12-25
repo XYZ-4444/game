@@ -1362,61 +1362,234 @@ function startBrowserGame() {
     const s = blank(),
       dir = c.team === "blue" ? 1 : -1,
       ownGoalX = c.team === "blue" ? L : R,
+      enemyGoalX = c.team === "blue" ? R : L,
       dx = ball.x - c.x,
       dy = ball.y - c.y,
       dist = Math.hypot(dx, dy);
+
+    // Light ball prediction so the bot intercepts moving shots instead of trailing behind.
+    const predT = clamp(dist / 430, 0, 0.36);
+    const pred = {
+      x: clamp(ball.x + ball.vx * predT, L + BR, R - BR),
+      y: clamp(ball.y + ball.vy * predT, T + BR, B - BR),
+      vx: 0,
+      vy: 0,
+    };
+    clampToCorner(pred, BR, 0);
+    const bx = pred.x,
+      by = pred.y;
+
+    // 2v2 role split: closest teammate attacks, farther teammate guards behind the play.
     const mate = cars.find((o) => o.team === c.team && o.slot !== c.slot);
-    const mateDist = mate ? Math.hypot(ball.x - mate.x, ball.y - mate.y) : Infinity;
+    const mateDist = mate
+      ? Math.hypot(bx - mate.x, by - mate.y)
+      : Infinity;
     const isSupport =
       !!mate &&
-      dist > mateDist + 35 &&
-      (c.team === "blue" ? ball.x > CX - 80 : ball.x < CX + 80);
-    let tx, ty;
-    if (isSupport) {
-      tx = clamp(ownGoalX + (ball.x - ownGoalX) * 0.42, L + 50, R - 50);
-      ty = clamp(CY + (ball.y - CY) * 0.72, T + 40, B - 40);
-    } else {
-      const behind = dist > 55 ? -dir * 45 : 0;
-      tx = clamp(ball.x + behind, L + 22, R - 22);
-      ty = clamp(ball.y, T + 22, B - 22);
-      if (dist < 75) {
-        tx = ball.x;
-        ty = ball.y;
+      dist > mateDist + 45 &&
+      (c.team === "blue" ? bx > CX - 60 : bx < CX + 60);
+
+    // Pick the clearest open target in the enemy goal mouth (dodge any defender/AFK goalie).
+    const enemies = cars.filter((o) => o.team !== c.team);
+    let aimY = CY;
+    let bestClear = -1;
+    const samples = [G1 + 26, G1 + 48, CY, G2 - 48, G2 - 26];
+    for (const cy of samples) {
+      const lx = enemyGoalX - bx,
+        ly = cy - by,
+        lenSq = lx * lx + ly * ly || 1;
+      let minClear = 999;
+      for (const e of enemies) {
+        const t = clamp(((e.x - bx) * lx + (e.y - by) * ly) / lenSq, 0, 1);
+        if (t > 0.05 && t < 0.98) {
+          const px = bx + lx * t,
+            py = by + ly * t;
+          minClear = Math.min(minClear, Math.hypot(e.x - px, e.y - py));
+        }
       }
-      const danger =
-        c.team === "orange"
-          ? ball.x > R - 160 && ball.vx > 110
-          : ball.x < L + 160 && ball.vx < -110;
-      if (danger) {
-        tx = clamp(ball.x + ball.vx * 0.12, L + 22, R - 22);
-        ty = clamp(ball.y + ball.vy * 0.12, T + 22, B - 22);
+      // Prefer open corners while breaking ties slightly toward the center.
+      const score = minClear - Math.abs(cy - CY) * 0.08;
+      if (score > bestClear) {
+        bestClear = score;
+        aimY = cy;
       }
     }
+
+    // Check whether the ball is rolling toward our own goal and we're behind the play.
+    const ballHeadingHome = ball.vx * dir < -100;
+    const ownGoalSave =
+      !isSupport &&
+      ballHeadingHome &&
+      (c.x - ball.x) * dir > -25 &&
+      Math.abs(ball.x - ownGoalX) > 30;
+
+    // Unit vector from predicted ball toward the chosen open goal target.
+    let sdx = enemyGoalX - bx,
+      sdy = aimY - by;
+    const sLen = Math.hypot(sdx, sdy) || 1;
+    sdx /= sLen;
+    sdy /= sLen;
+
+    // Check side using BOTH actual and predicted ball so we NEVER push it toward our own goal.
+    const cdx = bx - c.x,
+      cdy = by - c.y,
+      cDist = Math.hypot(cdx, cdy) || 1;
+    const ux = cdx / cDist,
+      uy = cdy / cDist;
+    const rawSideDot =
+      ((ball.x - c.x) / (dist || 1)) * sdx +
+      ((ball.y - c.y) / (dist || 1)) * sdy;
+    const sideDot = Math.min(ux * sdx + uy * sdy, rawSideDot);
+    const wrongSide =
+      (c.x - ball.x) * dir > 4 || (c.x - bx) * dir > 4 || sideDot < 0.25;
+
+    // Lateral perpendicular axis for swinging cleanly around the ball.
+    const perpX = -sdy,
+      perpY = sdx;
+    const cross = (ball.x - c.x) * perpX + (ball.y - c.y) * perpY;
+
+    let tx,
+      ty,
+      shouldStrike = false,
+      avoidBall = false,
+      saving = false;
+
+    if (isSupport) {
+      // Sweeper stays safely on the own-goal side and guards the goal lane.
+      tx = clamp(ownGoalX + (bx - ownGoalX) * 0.34, L + 55, R - 55);
+      ty = clamp(CY + (by - CY) * 0.55, G1 - 24, G2 + 24);
+    } else if (ownGoalSave) {
+      // Sprint back to the own goal line on a parallel lane to overtake and save!
+      saving = true;
+      const tToGoal = Math.abs((ownGoalX - ball.x) / (ball.vx || -dir));
+      const interceptY = clamp(
+        ball.y + ball.vy * Math.min(tToGoal, 1.2),
+        G1 + 12,
+        G2 - 12,
+      );
+      tx = ownGoalX + dir * 32;
+      ty = interceptY;
+      // Avoid clipping the back of the ball while sprinting home.
+      if (Math.abs(c.y - ball.y) < 44 && dist < 130) {
+        ty = ball.y + (ball.y < CY ? 62 : -62);
+        avoidBall = dist < 62;
+      }
+      tx = clamp(tx, L + 24, R - 24);
+      ty = clamp(ty, T + 26, B - 26);
+    } else if (wrongSide) {
+      // Strictly avoid pushing the ball back toward our own net!
+      // Pick top or bottom bypass lane with more room from the walls.
+      const topRoom = ball.y - (T + 38);
+      const botRoom = B - 38 - ball.y;
+      let sideSign = cross >= 0 ? -1 : 1;
+      if (topRoom < 90 && botRoom > topRoom) sideSign = 1;
+      else if (botRoom < 90 && topRoom > botRoom) sideSign = -1;
+      // Target a bypass point tightly behind the ball on the own-goal side.
+      const backX = bx - dir * 74;
+      const bypassOffset = dist < 85 ? 72 : 54;
+      const bypassY = by + sideSign * bypassOffset;
+      tx = clamp(backX, L + 34, R - 34);
+      ty = clamp(bypassY, T + 34, B - 34);
+      // If very close on the wrong side, back out so we never poke the ball homeward.
+      if (dist < 62) avoidBall = true;
+    } else {
+      // Properly behind the ball facing enemy goal!
+      const shotAngle = Math.atan2(sdy, sdx);
+      const headingErr = Math.abs(angleDiff(shotAngle, c.a));
+      const toBallX = ball.x - c.x,
+        toBallY = ball.y - c.y;
+      const crossBall = Math.abs(toBallX * sdy - toBallY * sdx);
+      const linedUp = sideDot > 0.78 && headingErr < 0.45 && crossBall < 16;
+      if (linedUp && dist < 190) {
+        shouldStrike = true;
+        // Strike straight through the exact contact point along the shot ray.
+        tx = ball.x + sdx * 22;
+        ty = ball.y + sdy * 22;
+      } else {
+        // Line up onto the exact shot-line contact spot behind the ball (bends around AFK goalie!).
+        const backDist = clamp(cDist * 0.36, CR + BR - 3, 76);
+        tx = bx - sdx * backDist;
+        ty = by - sdy * backDist;
+      }
+      tx = clamp(tx, L + 24, R - 24);
+      ty = clamp(ty, T + 24, B - 24);
+    }
+
+    // If ball is sitting tight in front of a side wall / corner and we're behind it,
+    // push it diagonally toward the enemy goal instead of straight into the wall.
+    if (!isSupport && !wrongSide && (ball.y < T + 52 || ball.y > B - 52)) {
+      ty = clamp(
+        shouldStrike ? ball.y + (ball.y < CY ? 6 : -6) : ty,
+        T + 26,
+        B - 26,
+      );
+    }
+
     const target = { x: tx, y: ty, vx: 0, vy: 0 };
-    clampToCorner(target, 22, 0);
+    clampToCorner(target, 28, 0);
     tx = target.x;
     ty = target.y;
+
     const targetDist = Math.hypot(tx - c.x, ty - c.y);
     const err = angleDiff(Math.atan2(ty - c.y, tx - c.x), c.a);
-    s.left = err < -0.09;
-    s.right = err > 0.09;
-    s.up = !isSupport || targetDist > 35 ? Math.abs(err) < 1.8 : false;
-    s.down = !s.up && Math.abs(err) > 2.6 && dist < 55;
-    s.boost =
-      difficulty !== "rookie" &&
-      Math.abs(err) < 0.3 &&
-      targetDist > 115 &&
-      c.boost > 20;
-    s.dash =
-      difficulty === "elite" &&
+    const toBallErr = Math.abs(angleDiff(Math.atan2(dy, dx), c.a));
+
+    s.left = err < -0.06;
+    s.right = err > 0.06;
+
+    // Never drive forward directly into the ball while on the wrong side!
+    const rammingOwnGoal =
+      avoidBall && toBallErr < 0.85 && (ball.x - c.x) * dir < 15;
+    if (rammingOwnGoal) {
+      s.down = true;
+      s.up = false;
+      // Steer nose away from the ball while reversing out.
+      const awayErr = angleDiff(Math.atan2(-dy, -dx), c.a);
+      s.left = awayErr > 0;
+      s.right = awayErr < 0;
+    } else if (isSupport && targetDist < 36) {
+      const faceErr = angleDiff(Math.atan2(dy, dx), c.a);
+      s.left = faceErr < -0.09;
+      s.right = faceErr > 0.09;
+      s.up = false;
+      s.down = false;
+    } else if (Math.abs(err) > 2.25 && targetDist < 170 && dist > 65) {
+      s.down = true;
+      s.up = false;
+      s.left = err > 0;
+      s.right = err < 0;
+    } else {
+      s.up = Math.abs(err) < 1.7;
+      s.down = !s.up && Math.abs(err) > 2.45;
+    }
+
+    // Only boost when clearly lined up, safely retreating wide, or sprinting back to save.
+    const safeToBoost =
       !isSupport &&
-      dist < 70 &&
-      Math.abs(err) < 0.23;
+      !rammingOwnGoal &&
+      !avoidBall &&
+      Math.abs(err) < 0.25 &&
+      (saving ||
+        shouldStrike ||
+        (!wrongSide && targetDist > 90) ||
+        (wrongSide && dist > 135));
+    s.boost =
+      safeToBoost &&
+      c.boost > (shouldStrike || saving ? 4 : 18) &&
+      (difficulty !== "rookie" || shouldStrike);
+    s.dash =
+      !isSupport &&
+      !rammingOwnGoal &&
+      shouldStrike &&
+      bestClear > CR + BR + 6 &&
+      Math.abs(err) < 0.2 &&
+      dist < 105 &&
+      (difficulty === "elite" || (difficulty === "pro" && dist < 72));
     return s;
   }
   function moveCar(c, input, dt, isBot) {
     const difficultyScale = isBot
-      ? { rookie: 0.7, pro: 0.88, elite: 1 }[difficulty]
+      ? { rookie: 0.78, pro: 0.9, elite: 1 }[difficulty]
       : 1;
     c.cool = Math.max(0, c.cool - dt);
     const speed = Math.hypot(c.vx, c.vy);
