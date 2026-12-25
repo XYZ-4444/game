@@ -546,27 +546,45 @@
           Hold controls together. Keyboard: WASD, Space, Shift.
         </p>
       </section>
+      <div id="layoutEditBar" class="layout-edit-bar" hidden>
+        <span>Drag stick, Boost or Dash</span>
+        <div>
+          <button id="layoutResetBtn" type="button">Reset</button>
+          <button id="layoutDoneBtn" class="primary" type="button">Done</button>
+        </div>
+      </div>
       <div id="padSettingsBackdrop" class="drawer-backdrop" hidden></div>
       <section
         id="padSettingsModal"
         class="panel pad-settings"
         role="dialog"
         aria-modal="true"
-        aria-label="Controller match settings"
+        aria-label="Controller settings"
         hidden
       >
         <div class="drawer-head">
-          <span>MATCH SETTINGS</span>
+          <span>SETTINGS</span>
           <button
             id="closePadSettings"
             class="icon-btn"
             type="button"
-            aria-label="Close match settings"
+            aria-label="Close settings"
           >
             ×
           </button>
         </div>
         <div class="pad-settings-body">
+          <p class="pad-sec-label">PLAYER</p>
+          <label for="padName">Display name</label>
+          <input
+            id="padName"
+            type="text"
+            maxlength="14"
+            autocomplete="off"
+            placeholder="Your name (shown on car)"
+          />
+
+          <p class="pad-sec-label">MATCH SETUP</p>
           <label for="padMode">Game mode</label>
           <select id="padMode">
             <option value="bot">1 vs 1 • Computer rival</option>
@@ -576,6 +594,12 @@
               2 vs 2 • Local / phones (bigger arena)
             </option>
           </select>
+          <label for="padDifficulty">Bot difficulty</label>
+          <select id="padDifficulty">
+            <option value="rookie">Rookie</option>
+            <option value="pro" selected>Pro</option>
+            <option value="elite">Elite</option>
+          </select>
           <label for="padDuration">Match duration</label>
           <select id="padDuration">
             <option value="60">60 seconds</option>
@@ -583,9 +607,68 @@
             <option value="180">3 minutes</option>
             <option value="300">5 minutes</option>
           </select>
+          <label for="padGraphics">Graphics quality</label>
+          <select id="padGraphics">
+            <option value="low">Low (max FPS)</option>
+            <option value="medium" selected>Medium (balanced)</option>
+            <option value="high">High (full glow)</option>
+          </select>
+          <div class="pad-toggle-row">
+            <button id="padSoundToggle" type="button" aria-pressed="false">
+              Sound: off
+            </button>
+            <button id="padPerfToggle" type="button" aria-pressed="false">
+              Perf HUD: off
+            </button>
+          </div>
           <p id="padSettingsHint" class="hint">
             Connect to the arena to change match settings.
           </p>
+
+          <p class="pad-sec-label">CONTROLS &amp; LAYOUT</p>
+          <div class="pad-slider-head">
+            <label for="padSensitivity">Joystick sensitivity</label>
+            <b id="padSensVal">1.0×</b>
+          </div>
+          <input
+            id="padSensitivity"
+            type="range"
+            min="0.5"
+            max="2"
+            step="0.05"
+            value="1"
+          />
+          <div class="pad-slider-head">
+            <label for="padStickSize">Joystick size</label>
+            <b id="padStickSizeVal">100%</b>
+          </div>
+          <input
+            id="padStickSize"
+            type="range"
+            min="0.7"
+            max="1.35"
+            step="0.05"
+            value="1"
+          />
+          <div class="pad-slider-head">
+            <label for="padBtnSize">Button size</label>
+            <b id="padBtnSizeVal">100%</b>
+          </div>
+          <input
+            id="padBtnSize"
+            type="range"
+            min="0.7"
+            max="1.35"
+            step="0.05"
+            value="1"
+          />
+          <div class="pad-toggle-row">
+            <button id="padEditLayoutBtn" type="button">
+              Drag positions
+            </button>
+            <button id="padResetLayoutBtn" type="button">Reset layout</button>
+          </div>
+
           <button id="donePadSettings" class="primary" type="button">
             Done
           </button>

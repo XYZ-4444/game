@@ -20,6 +20,17 @@ function startBrowserGame() {
   const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
   const isLocalMode = (m) => m === "local" || m === "local2v2";
   const VALID_MODES = ["bot", "local", "bot2v2", "local2v2"];
+  const VALID_DIFFICULTIES = ["rookie", "pro", "elite"];
+  const VALID_GFX = ["low", "medium", "high"];
+  function cleanName(raw) {
+    if (typeof raw !== "string") return "";
+    return raw
+      .replace(/[\u0000-\u001f\u007f]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 14);
+  }
+  const slotNames = {};
   const DURATIONS_1V1 = [
     [60, "60 seconds"],
     [90, "90 seconds"],
@@ -205,8 +216,151 @@ function startBrowserGame() {
     }
   }
 
-  function inputChanged() {
+  const PAD_PREF_KEY = "turbo-arena-pad-prefs-" + slot;
+  const defaultPadPrefs = () => ({
+    name: "",
+    sensitivity: 1,
+    stickSize: 1,
+    btnSize: 1,
+    positions: {
+      stick: { x: 0, y: 0 },
+      boost: { x: 0, y: 0 },
+      dash: { x: 0, y: 0 },
+    },
+  });
+  let padPrefs = defaultPadPrefs();
+  try {
+    const raw = JSON.parse(localStorage.getItem(PAD_PREF_KEY) || "null");
+    if (raw && typeof raw === "object") {
+      padPrefs.name = cleanName(raw.name);
+      if (Number.isFinite(raw.sensitivity))
+        padPrefs.sensitivity = Math.max(0.5, Math.min(2, raw.sensitivity));
+      if (Number.isFinite(raw.stickSize))
+        padPrefs.stickSize = Math.max(0.7, Math.min(1.35, raw.stickSize));
+      if (Number.isFinite(raw.btnSize))
+        padPrefs.btnSize = Math.max(0.7, Math.min(1.35, raw.btnSize));
+      if (raw.positions && typeof raw.positions === "object") {
+        for (const k of ["stick", "boost", "dash"]) {
+          const p = raw.positions[k];
+          if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+            padPrefs.positions[k] = {
+              x: Math.max(-240, Math.min(240, p.x)),
+              y: Math.max(-200, Math.min(200, p.y)),
+            };
+          }
+        }
+      }
+    }
+  } catch {}
+  function savePadPrefs() {
+    try {
+      localStorage.setItem(PAD_PREF_KEY, JSON.stringify(padPrefs));
+    } catch {}
+  }
+  function updatePadHeader() {
+    const base = SLOT_LABEL[slot] || slot.toUpperCase() + " TEAM";
+    $("padTeam").textContent = padPrefs.name
+      ? padPrefs.name.toUpperCase() + " · " + base
+      : base;
+  }
+  function applyPadLayout() {
     if (!isPad) return;
+    const stickEl = phoneTicket ? $("analogSteering") : $("digitalSteering");
+    const boostEl = document.querySelector('[data-control="boost"]');
+    const dashEl = document.querySelector('[data-control="dash"]');
+    const sp = padPrefs.positions.stick;
+    const bp = padPrefs.positions.boost;
+    const dp = padPrefs.positions.dash;
+    if (stickEl) {
+      stickEl.style.transform = `translate(${sp.x}px, ${sp.y}px) scale(${padPrefs.stickSize})`;
+      stickEl.style.transformOrigin = "center";
+    }
+    if (boostEl) {
+      boostEl.style.transform = `translate(${bp.x}px, ${bp.y}px) scale(${padPrefs.btnSize})`;
+      boostEl.style.transformOrigin = "center";
+    }
+    if (dashEl) {
+      dashEl.style.transform = `translate(${dp.x}px, ${dp.y}px) scale(${padPrefs.btnSize})`;
+      dashEl.style.transformOrigin = "center";
+    }
+  }
+  let editingLayout = false;
+  function setLayoutEditMode(on) {
+    editingLayout = on;
+    document.body.classList.toggle("editing-layout", on);
+    $("layoutEditBar").hidden = !on;
+    if (on) {
+      clearInput();
+      setPadSettingsOpen(false);
+    }
+  }
+  function resetPadLayout() {
+    const keepName = padPrefs.name;
+    padPrefs = defaultPadPrefs();
+    padPrefs.name = keepName;
+    savePadPrefs();
+    syncPadPrefInputs();
+    applyPadLayout();
+  }
+  function syncPadPrefInputs() {
+    if (!$("padSensitivity")) return;
+    $("padName").value = padPrefs.name;
+    $("padSensitivity").value = String(padPrefs.sensitivity);
+    $("padSensVal").textContent = padPrefs.sensitivity.toFixed(2).replace(/\.?0+$/, "") + "×";
+    $("padStickSize").value = String(padPrefs.stickSize);
+    $("padStickSizeVal").textContent = Math.round(padPrefs.stickSize * 100) + "%";
+    $("padBtnSize").value = String(padPrefs.btnSize);
+    $("padBtnSizeVal").textContent = Math.round(padPrefs.btnSize * 100) + "%";
+  }
+  function setupLayoutDrag(el, key) {
+    if (!el) return;
+    let dragId = null;
+    let startX = 0,
+      startY = 0,
+      origX = 0,
+      origY = 0;
+    el.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (!editingLayout) return;
+        e.preventDefault();
+        e.stopPropagation();
+        dragId = e.pointerId;
+        el.setPointerCapture(dragId);
+        startX = e.clientX;
+        startY = e.clientY;
+        origX = padPrefs.positions[key].x;
+        origY = padPrefs.positions[key].y;
+      },
+      true,
+    );
+    el.addEventListener(
+      "pointermove",
+      (e) => {
+        if (!editingLayout || e.pointerId !== dragId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        padPrefs.positions[key].x = Math.round(
+          Math.max(-240, Math.min(240, origX + (e.clientX - startX))),
+        );
+        padPrefs.positions[key].y = Math.round(
+          Math.max(-200, Math.min(200, origY + (e.clientY - startY))),
+        );
+        applyPadLayout();
+      },
+      true,
+    );
+    const end = (e) => {
+      if (e.pointerId !== dragId) return;
+      dragId = null;
+      savePadPrefs();
+    };
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      el.addEventListener(type, end, true);
+    }
+  }
+  function inputChanged() {
+    if (!isPad || editingLayout) return;
     const input = padInput();
     document.querySelectorAll("[data-control]").forEach((button) => {
       button.classList.toggle("pressed", input[button.dataset.control]);
@@ -258,10 +412,12 @@ function startBrowserGame() {
       const magnitude = Math.hypot(x, y);
       const deadZone = 0.12;
       const visualScale = radius / Math.max(1, magnitude);
-      const gain =
-        magnitude > deadZone
-          ? Math.min(1, (magnitude - deadZone) / (1 - deadZone)) / magnitude
-          : 0;
+      const sens = padPrefs.sensitivity || 1;
+      const scaledMag = Math.min(
+        1,
+        ((magnitude - deadZone) / (1 - deadZone)) * sens,
+      );
+      const gain = magnitude > deadZone ? scaledMag / magnitude : 0;
       paintStick(x * visualScale, y * visualScale);
       stick.x = Math.round(x * gain * 100) / 100;
       stick.y = Math.round(y * gain * 100) / 100;
@@ -322,7 +478,8 @@ function startBrowserGame() {
     } else if (e.key === "Escape" && !isPad) {
       setSettingsOpen(false);
     } else if (e.key === "Escape" && isPad) {
-      setPadSettingsOpen(false);
+      if (editingLayout) setLayoutEditMode(false);
+      else setPadSettingsOpen(false);
     }
   });
   window.addEventListener("keyup", (e) => {
@@ -367,26 +524,50 @@ function startBrowserGame() {
         online && ["ready", "over"].includes(remoteState?.phase || "ready");
       if ($("padMode")) {
         $("padMode").disabled = !canEdit;
+        $("padDifficulty").disabled = !canEdit;
         $("padDuration").disabled = !canEdit;
+        $("padGraphics").disabled = !online;
+        $("padSoundToggle").disabled = !online;
+        $("padPerfToggle").disabled = !online;
         $("padSettingsHint").textContent = !online
           ? "Connect to the arena to change match settings."
           : canEdit
             ? "Changes apply to the arena right away."
-            : "Match in progress. Settings unlock when it ends.";
-        if (
-          remoteState &&
-          ($("padSettingsModal").hidden ||
-            (document.activeElement !== $("padMode") &&
-              document.activeElement !== $("padDuration")))
-        ) {
-          if (VALID_MODES.includes(remoteState.mode)) {
+            : "Match in progress. Mode, difficulty & duration unlock after full time.";
+        if (remoteState) {
+          const modalHidden = $("padSettingsModal").hidden;
+          const active = document.activeElement;
+          if (
+            (modalHidden || active !== $("padMode")) &&
+            VALID_MODES.includes(remoteState.mode)
+          ) {
             $("padMode").value = remoteState.mode;
           }
-          syncDurationSelect(
-            $("padDuration"),
-            $("padMode").value,
-            remoteState.duration,
-          );
+          if (
+            (modalHidden || active !== $("padDifficulty")) &&
+            VALID_DIFFICULTIES.includes(remoteState.difficulty)
+          ) {
+            $("padDifficulty").value = remoteState.difficulty;
+          }
+          if (modalHidden || active !== $("padDuration")) {
+            syncDurationSelect(
+              $("padDuration"),
+              $("padMode").value,
+              remoteState.duration,
+            );
+          }
+          if (
+            (modalHidden || active !== $("padGraphics")) &&
+            VALID_GFX.includes(remoteState.graphics)
+          ) {
+            $("padGraphics").value = remoteState.graphics;
+          }
+          const sndOn = !!remoteState.sound;
+          $("padSoundToggle").setAttribute("aria-pressed", String(sndOn));
+          $("padSoundToggle").textContent = "Sound: " + (sndOn ? "on" : "off");
+          const hudOn = !!remoteState.perfHud;
+          $("padPerfToggle").setAttribute("aria-pressed", String(hudOn));
+          $("padPerfToggle").textContent = "Perf HUD: " + (hudOn ? "on" : "off");
         }
       }
       if (!remoteState) return;
@@ -523,7 +704,7 @@ function startBrowserGame() {
       if (message.action === "start") startMatch();
       if (message.action === "pause") togglePause();
       if (message.action === "settings")
-        applyRemoteSettings(message.mode, message.duration);
+        applyRemoteSettings(message, message.slot);
     }
     if (network) networkPeers.add(message.id);
     if (isNew) {
@@ -590,8 +771,11 @@ function startBrowserGame() {
     };
     events.onopen = () => {
       onStatus("open");
-      if (isPad) sendPadInput(true);
-      else sendState(true);
+      if (isPad) {
+        if (padPrefs.name)
+          post("action", { action: "settings", name: padPrefs.name });
+        sendPadInput(true);
+      } else sendState(true);
     };
     events.onmessage = (event) => receive(JSON.parse(event.data), true);
     events.addEventListener("occupied", () => {
@@ -895,6 +1079,15 @@ function startBrowserGame() {
           } else if (data.type === "action" && data.action === "settings") {
             const fields = {};
             if (VALID_MODES.includes(data.mode)) fields.mode = data.mode;
+            if (VALID_DIFFICULTIES.includes(data.difficulty))
+              fields.difficulty = data.difficulty;
+            if (VALID_GFX.includes(data.graphics))
+              fields.graphics = data.graphics;
+            if (typeof data.sound === "boolean") fields.sound = data.sound;
+            if (typeof data.perfHud === "boolean")
+              fields.perfHud = data.perfHud;
+            if (typeof data.name === "string")
+              fields.name = cleanName(data.name);
             const d = Number(data.duration);
             if ([60, 90, 180, 300, 600, 900].includes(d)) fields.duration = d;
             if (Object.keys(fields).length) {
@@ -1068,6 +1261,12 @@ function startBrowserGame() {
                 false,
               );
               sendMsg({ type: "hello" });
+              if (padPrefs.name)
+                sendMsg({
+                  type: "action",
+                  action: "settings",
+                  name: padPrefs.name,
+                });
               sendPadInput(true);
               connection();
             };
@@ -1564,6 +1763,11 @@ function startBrowserGame() {
       state: {
         phase,
         mode: matchMode,
+        difficulty,
+        graphics,
+        sound,
+        perfHud: perf.showHud,
+        names: { ...slotNames },
         duration: Number($("duration").value) || 90,
         blue,
         orange,
@@ -1673,8 +1877,12 @@ function startBrowserGame() {
   function updateModeLabels() {
     const m = matchMode;
     const two = is2v2Mode(m);
-    $("orangeName").textContent =
-      m === "bot"
+    const blueName = !two && slotNames.blue ? slotNames.blue.toUpperCase() : "";
+    const orangeCustom =
+      !two && slotNames.orange ? slotNames.orange.toUpperCase() : "";
+    $("orangeName").textContent = orangeCustom
+      ? orangeCustom
+      : m === "bot"
         ? "ORANGE / BOT"
         : m === "local"
           ? "ORANGE / P2"
@@ -1690,34 +1898,95 @@ function startBrowserGame() {
             ? "2V2 • " + difficulty.toUpperCase() + " BOT"
             : "2V2 • LOCAL";
     if ($("blueScore").previousElementSibling) {
-      $("blueScore").previousElementSibling.textContent = two
-        ? "BLUE / 2P"
-        : "BLUE / YOU";
+      $("blueScore").previousElementSibling.textContent = blueName
+        ? blueName
+        : two
+          ? "BLUE / 2P"
+          : "BLUE / YOU";
     }
   }
-  function applyRemoteSettings(newMode, newDuration) {
-    if (isPad || !["ready", "over"].includes(phase)) return;
+  function applyRemoteSettings(payload, fromSlot) {
+    if (isPad || !payload || typeof payload !== "object") return;
     let changed = false;
-    if (VALID_MODES.includes(newMode) && $("mode").value !== newMode) {
-      $("mode").value = newMode;
-      matchMode = newMode;
+    // Display name, graphics, sound, and perf HUD can change anytime.
+    if (typeof payload.name === "string" && ALL_SLOTS.includes(fromSlot)) {
+      const cleaned = cleanName(payload.name);
+      if ((slotNames[fromSlot] || "") !== cleaned) {
+        if (cleaned) slotNames[fromSlot] = cleaned;
+        else delete slotNames[fromSlot];
+        updateModeLabels();
+        changed = true;
+      }
+    }
+    if (VALID_GFX.includes(payload.graphics) && graphics !== payload.graphics) {
+      graphics = payload.graphics;
+      $("graphics").value = graphics;
+      try {
+        localStorage.setItem("turbo-arena-graphics", graphics);
+      } catch {}
+      invalidateCaches();
       changed = true;
     }
-    const modeNow = $("mode").value;
-    const prevDur = Number($("duration").value);
-    const nextDur = syncDurationSelect(
-      $("duration"),
-      modeNow,
-      newDuration !== undefined ? newDuration : prevDur,
-    );
-    if (nextDur !== prevDur) changed = true;
+    if (typeof payload.perfHud === "boolean" && perf.showHud !== payload.perfHud) {
+      togglePerfHud();
+      changed = true;
+    }
+    if (typeof payload.sound === "boolean" && sound !== payload.sound) {
+      sound = payload.sound;
+      if (sound) {
+        try {
+          if (!audio)
+            audio = new (window.AudioContext || window.webkitAudioContext)();
+          if (audio.state === "suspended") audio.resume().catch(() => {});
+        } catch {}
+      }
+      $("sound").textContent = "Sound: " + (sound ? "on" : "off");
+      $("sound").setAttribute("aria-pressed", String(sound));
+      changed = true;
+    }
+    // Mode, difficulty & duration only apply before kickoff or after a match.
+    const canMatchEdit = ["ready", "over"].includes(phase);
+    let pitchChanged = false;
+    if (canMatchEdit) {
+      if (
+        VALID_MODES.includes(payload.mode) &&
+        $("mode").value !== payload.mode
+      ) {
+        $("mode").value = payload.mode;
+        matchMode = payload.mode;
+        pitchChanged = true;
+        changed = true;
+      }
+      if (
+        VALID_DIFFICULTIES.includes(payload.difficulty) &&
+        difficulty !== payload.difficulty
+      ) {
+        difficulty = payload.difficulty;
+        $("difficulty").value = difficulty;
+        updateModeLabels();
+        changed = true;
+      }
+      const modeNow = $("mode").value;
+      const prevDur = Number($("duration").value);
+      const nextDur = syncDurationSelect(
+        $("duration"),
+        modeNow,
+        payload.duration !== undefined ? payload.duration : prevDur,
+      );
+      if (nextDur !== prevDur) {
+        if (phase === "ready") time = nextDur;
+        changed = true;
+      }
+      if (pitchChanged) {
+        time = Number($("duration").value) || 90;
+        updateModeLabels();
+        resetPitch();
+        if (typeof syncQrLayout === "function") syncQrLayout();
+        connection();
+      }
+    }
     if (!changed) return;
-    if (phase === "ready") time = nextDur;
-    updateModeLabels();
-    resetPitch();
     hud();
-    if (typeof syncQrLayout === "function") syncQrLayout();
-    connection();
     sendState(true);
   }
   function startMatch() {
@@ -2471,17 +2740,20 @@ function startBrowserGame() {
     ctx.font = "bold 10px system-ui";
     ctx.textAlign = "center";
     ctx.fillStyle = color;
-    const label = is2v2Mode(matchMode)
-      ? c.slot === "blue" && !isBotSlot(c.slot)
-        ? "YOU"
-        : isBotSlot(c.slot)
-          ? SLOT_SHORT[c.slot] + "·BOT"
-          : SLOT_SHORT[c.slot]
-      : c.team === "blue"
-        ? "YOU"
-        : isBotSlot(c.slot)
-          ? "BOT"
-          : "P2";
+    const customLabel = slotNames[c.slot];
+    const label = customLabel
+      ? customLabel.toUpperCase()
+      : is2v2Mode(matchMode)
+        ? c.slot === "blue" && !isBotSlot(c.slot)
+          ? "YOU"
+          : isBotSlot(c.slot)
+            ? SLOT_SHORT[c.slot] + "·BOT"
+            : SLOT_SHORT[c.slot]
+        : c.team === "blue"
+          ? "YOU"
+          : isBotSlot(c.slot)
+            ? "BOT"
+            : "P2";
     ctx.fillText(label, c.x, c.y - 26);
     if (c.cool > 0) {
       ctx.fillStyle = "#ffffff33";
@@ -2711,9 +2983,17 @@ function startBrowserGame() {
   if (isPad) {
     $("controller").hidden = false;
     if (phoneTicket) setupThumbstick();
-    $("padTeam").textContent = SLOT_LABEL[slot] || slot.toUpperCase() + " TEAM";
+    updatePadHeader();
     if (slotTeam(slot) === "orange") $("padTeam").style.color = "#ff9a51";
     syncDurationSelect($("padDuration"), "bot", 90);
+    syncPadPrefInputs();
+    applyPadLayout();
+    setupLayoutDrag(
+      phoneTicket ? $("analogSteering") : $("digitalSteering"),
+      "stick",
+    );
+    setupLayoutDrag(document.querySelector('[data-control="boost"]'), "boost");
+    setupLayoutDrag(document.querySelector('[data-control="dash"]'), "dash");
     $("padFullscreen").onclick = togglePadFullscreen;
     for (const ev of ["fullscreenchange", "webkitfullscreenchange"])
       document.addEventListener(ev, syncPadFullscreen);
@@ -2722,6 +3002,40 @@ function startBrowserGame() {
     $("closePadSettings").onclick = () => setPadSettingsOpen(false);
     $("donePadSettings").onclick = () => setPadSettingsOpen(false);
     $("padSettingsBackdrop").onclick = () => setPadSettingsOpen(false);
+    $("padEditLayoutBtn").onclick = () => setLayoutEditMode(true);
+    $("padResetLayoutBtn").onclick = resetPadLayout;
+    $("layoutResetBtn").onclick = resetPadLayout;
+    $("layoutDoneBtn").onclick = () => setLayoutEditMode(false);
+    let nameTimer = null;
+    $("padName").oninput = () => {
+      padPrefs.name = cleanName($("padName").value);
+      updatePadHeader();
+      savePadPrefs();
+      clearTimeout(nameTimer);
+      nameTimer = setTimeout(() => {
+        post("action", { action: "settings", name: padPrefs.name });
+      }, 220);
+    };
+    $("padSensitivity").oninput = () => {
+      padPrefs.sensitivity = Number($("padSensitivity").value) || 1;
+      $("padSensVal").textContent =
+        padPrefs.sensitivity.toFixed(2).replace(/\.?0+$/, "") + "×";
+      savePadPrefs();
+    };
+    $("padStickSize").oninput = () => {
+      padPrefs.stickSize = Number($("padStickSize").value) || 1;
+      $("padStickSizeVal").textContent =
+        Math.round(padPrefs.stickSize * 100) + "%";
+      applyPadLayout();
+      savePadPrefs();
+    };
+    $("padBtnSize").oninput = () => {
+      padPrefs.btnSize = Number($("padBtnSize").value) || 1;
+      $("padBtnSizeVal").textContent =
+        Math.round(padPrefs.btnSize * 100) + "%";
+      applyPadLayout();
+      savePadPrefs();
+    };
     $("padMode").onchange = () => {
       const nextMode = $("padMode").value;
       const nextDur = syncDurationSelect(
@@ -2730,6 +3044,12 @@ function startBrowserGame() {
         $("padDuration").value,
       );
       post("action", { action: "settings", mode: nextMode, duration: nextDur });
+    };
+    $("padDifficulty").onchange = () => {
+      post("action", {
+        action: "settings",
+        difficulty: $("padDifficulty").value,
+      });
     };
     $("padDuration").onchange = () => {
       const nextDur = sanitizeDuration(
@@ -2742,6 +3062,17 @@ function startBrowserGame() {
         mode: $("padMode").value,
         duration: nextDur,
       });
+    };
+    $("padGraphics").onchange = () => {
+      post("action", { action: "settings", graphics: $("padGraphics").value });
+    };
+    $("padSoundToggle").onclick = () => {
+      const next = !(remoteState?.sound);
+      post("action", { action: "settings", sound: next });
+    };
+    $("padPerfToggle").onclick = () => {
+      const next = !(remoteState?.perfHud);
+      post("action", { action: "settings", perfHud: next });
     };
     document.querySelectorAll("[data-control]").forEach((b) => {
       b.addEventListener("pointerdown", (e) => {
@@ -2834,6 +3165,14 @@ function startBrowserGame() {
           localStorage.setItem("turbo-arena-graphics", graphics);
         } catch {}
         invalidateCaches();
+        sendState(true);
+      }
+    };
+    $("difficulty").onchange = () => {
+      if (phase === "ready" || phase === "over") {
+        difficulty = $("difficulty").value;
+        updateModeLabels();
+        sendState(true);
       }
     };
     $("perfToggle").onclick = togglePerfHud;
@@ -3022,6 +3361,9 @@ function startBrowserGame() {
   }
   if (!isPad) setupPhonePairing();
   post("hello");
+  if (isPad && padPrefs.name) {
+    post("action", { action: "settings", name: padPrefs.name });
+  }
   connection();
   if (isPad) {
     // 50ms controller heartbeat paired with 300ms server inputTimeout.
@@ -3133,6 +3475,20 @@ function startLanHost() {
     } else if (message.type === "action" && message.action === "settings") {
       const fields = {};
       if (validModes.includes(message.mode)) fields.mode = message.mode;
+      if (["rookie", "pro", "elite"].includes(message.difficulty))
+        fields.difficulty = message.difficulty;
+      if (["low", "medium", "high"].includes(message.graphics))
+        fields.graphics = message.graphics;
+      if (typeof message.sound === "boolean") fields.sound = message.sound;
+      if (typeof message.perfHud === "boolean")
+        fields.perfHud = message.perfHud;
+      if (typeof message.name === "string") {
+        fields.name = message.name
+          .replace(/[\u0000-\u001f\u007f]/g, "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 14);
+      }
       const d = Number(message.duration);
       if (validDurations.includes(d)) fields.duration = d;
       if (Object.keys(fields).length) {
