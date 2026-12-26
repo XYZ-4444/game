@@ -157,6 +157,56 @@
               </div>
             </div>
             <div id="announcement" class="announcement" hidden></div>
+            <div
+              id="replayHud"
+              class="replay-hud"
+              aria-live="polite"
+              aria-label="Instant goal replay"
+              hidden
+            >
+              <div class="replay-letterbox replay-lb-top" aria-hidden="true"></div>
+              <div class="replay-letterbox replay-lb-bottom" aria-hidden="true"></div>
+              <div class="replay-topbar">
+                <div class="replay-badge">
+                  <i class="replay-dot" aria-hidden="true"></i>
+                  <span>INSTANT REPLAY</span>
+                </div>
+                <div id="replayCamLabel" class="replay-cam-pill">WIDE ARENA</div>
+                <button id="skipReplay" class="replay-skip" type="button">
+                  Skip replay →
+                </button>
+              </div>
+              <div id="replaySlowMo" class="replay-slowmo" hidden>
+                SLOW MOTION · 0.4×
+              </div>
+              <div id="replayCard" class="replay-card">
+                <div class="replay-card-main">
+                  <span id="replayTeamTag" class="replay-team-tag">BLUE GOAL</span>
+                  <strong id="replayScorer">PLAYER</strong>
+                  <small id="replayMeta" class="replay-meta"></small>
+                </div>
+                <div class="replay-scorebox">
+                  <span class="rs-blue">BLUE <b id="replayBlue">0</b></span>
+                  <span class="rs-sep">—</span>
+                  <span class="rs-orange"><b id="replayOrange">0</b> ORANGE</span>
+                </div>
+              </div>
+              <div class="replay-timeline" aria-hidden="true">
+                <div class="replay-timeline-track">
+                  <i id="replayProgress"></i>
+                  <span class="replay-tick" style="left: 25%"></span>
+                  <span class="replay-tick" style="left: 56%"></span>
+                  <span id="replayImpactTick" class="replay-impact-mark" style="left: 72%"></span>
+                  <span class="replay-tick" style="left: 80%"></span>
+                </div>
+                <div class="replay-timeline-labels">
+                  <span>BUILDUP</span>
+                  <span>TRACKING</span>
+                  <span>IMPACT</span>
+                  <span>SCORER</span>
+                </div>
+              </div>
+            </div>
             <p id="matchCallout" class="match-callout" role="status" hidden></p>
             <div
               id="perfHud"

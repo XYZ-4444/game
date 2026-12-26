@@ -203,6 +203,12 @@ function createMatchStats(slots, pitch, ballRadius) {
     get duration() {
       return Math.round(elapsed);
     },
+    get lastTouch() {
+      return lastTouch;
+    },
+    get assistTouch() {
+      return assistTouch;
+    },
   };
 }
 
@@ -1852,6 +1858,13 @@ function startBrowserGame() {
       toggleFullscreen();
     } else if (!e.repeat && !isPad && e.key.toLowerCase() === "g") {
       togglePerfHud();
+    } else if (
+      !e.repeat &&
+      !isPad &&
+      replay.active &&
+      (e.key.toLowerCase() === "r" || e.key === "Escape")
+    ) {
+      skipReplay();
     } else if (e.key === "Escape" && !isPad) {
       setSettingsOpen(false);
     }
@@ -3118,6 +3131,14 @@ function startBrowserGame() {
         sequence: matchSequence,
         impacts: { ...impactCounters },
         perfHud: perf.showHud,
+        replay: replay.active
+          ? {
+              team: replay.team,
+              scorer: replay.scorerName,
+              cam: replay.camLabel,
+              slowMo: replay.slowMo,
+            }
+          : null,
         names: { ...slotNames },
         carColors: carColorsByFormat[carFormat(matchMode)],
         carColorReplies: { ...carColorReplies },
@@ -3216,7 +3237,182 @@ function startBrowserGame() {
       ? "Match in progress. Settings unlock when it ends."
       : "Change settings before kickoff or after a match.";
   }
+  // Instant Goal Replay — circular buffer + 4-angle cinematic camera (zero second physics engine).
+  const REPLAY_CONFIG = {
+    sampleDt: 1 / 30,
+    bufferSeconds: 10,
+    preSeconds: 4.4,
+    tailSeconds: 0.55,
+    duration: 6.2,
+    slowMoRate: 0.38,
+  };
+  const REPLAY_MAX_FRAMES = Math.ceil(
+    REPLAY_CONFIG.bufferSeconds / REPLAY_CONFIG.sampleDt,
+  );
+  const replayRing = new Array(REPLAY_MAX_FRAMES);
+  let replayVigCanvas = null;
+  let replayVigW = 0;
+  let replayVigH = 0;
+  const replay = {
+    head: 0,
+    count: 0,
+    sampleAcc: 0,
+    active: false,
+    phase: "idle", // "idle" | "tail" | "playing"
+    lastGoalKey: "",
+    tailTimer: 0,
+    elapsed: 0,
+    clip: [],
+    impactIdx: 0,
+    team: "blue",
+    outcome: "scored",
+    scorerSlot: null,
+    scorerName: "PLAYER",
+    assistName: "",
+    goalX: 0,
+    goalY: 0,
+    blue: 0,
+    orange: 0,
+    camX: 480,
+    camY: 270,
+    camZoom: 1,
+    camLabel: "WIDE ARENA",
+    slowMo: false,
+  };
+  function clearReplayBuffer() {
+    replay.head = 0;
+    replay.count = 0;
+    replay.sampleAcc = 0;
+  }
+  function captureReplaySnapshot() {
+    const format = carFormat(matchMode);
+    const colors = carColorsByFormat[format];
+    let padMask = 0;
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i].cd <= 0) padMask |= 1 << i;
+    }
+    const carSnaps = new Array(cars.length);
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      carSnaps[i] = {
+        slot: c.slot,
+        team: c.team,
+        x: c.x,
+        y: c.y,
+        vx: c.vx,
+        vy: c.vy,
+        a: c.a,
+        boost: c.boost,
+        boosting: c.boosting,
+        cool: c.cool,
+        color: colors[c.slot],
+        id: playerId(c.slot, format),
+      };
+    }
+    return {
+      t: time,
+      ball: {
+        x: ball.x,
+        y: ball.y,
+        vx: ball.vx,
+        vy: ball.vy,
+        rot: (ball.x + ball.y) * 0.025,
+      },
+      cars: carSnaps,
+      padMask,
+      blue,
+      orange,
+    };
+  }
+  function recordReplayFrame() {
+    replayRing[replay.head] = captureReplaySnapshot();
+    replay.head = (replay.head + 1) % REPLAY_MAX_FRAMES;
+    if (replay.count < REPLAY_MAX_FRAMES) replay.count++;
+  }
+  function extractReplayClip() {
+    const need = Math.ceil(REPLAY_CONFIG.preSeconds / REPLAY_CONFIG.sampleDt);
+    const take = Math.min(replay.count, need);
+    const out = new Array(take);
+    const start = (replay.head - take + REPLAY_MAX_FRAMES) % REPLAY_MAX_FRAMES;
+    for (let i = 0; i < take; i++) {
+      out[i] = replayRing[(start + i) % REPLAY_MAX_FRAMES];
+    }
+    return out;
+  }
+  function stopReplay() {
+    replay.active = false;
+    replay.phase = "idle";
+    replay.clip = [];
+    replay.slowMo = false;
+    const hudEl = $("replayHud");
+    if (hudEl) hudEl.hidden = true;
+  }
+  function finishReplay() {
+    stopReplay();
+    if (phase === "goal") {
+      if (overtime || (time <= 0 && blue !== orange)) finish();
+      else kickoff();
+    }
+  }
+  function skipReplay() {
+    if (replay.phase === "idle") return;
+    finishReplay();
+    hud();
+    sendState(true);
+  }
+  function resolveScorerLabel(slotKey) {
+    if (!slotKey) return "TEAM GOAL";
+    const info = resultIdentity(slotKey);
+    if (info?.name) return info.name.toUpperCase();
+    return playerId(slotKey, carFormat(matchMode));
+  }
+  function startReplayPlayback() {
+    if (replay.clip.length < 2) {
+      finishReplay();
+      return;
+    }
+    replay.active = true;
+    replay.phase = "playing";
+    replay.elapsed = 0;
+    replay.camX = CX;
+    replay.camY = CY;
+    replay.camZoom = 1.05;
+    replay.camLabel = "WIDE ARENA";
+    replay.slowMo = false;
+    announce("");
+    const hudEl = $("replayHud");
+    if (hudEl) {
+      hudEl.classList.toggle("team-orange", replay.team === "orange");
+      hudEl.hidden = false;
+    }
+    setText(
+      "replayTeamTag",
+      replay.outcome === "own"
+        ? "OWN GOAL · " + replay.team.toUpperCase() + " POINT"
+        : replay.team.toUpperCase() + " GOAL",
+    );
+    setText("replayScorer", replay.scorerName);
+    setText(
+      "replayMeta",
+      replay.assistName
+        ? "ASSIST · " + replay.assistName
+        : replay.outcome === "own"
+          ? "DEFLECTED IN"
+          : overtime
+            ? "GOLDEN GOAL WINNER"
+            : "INSTANT REPLAY",
+    );
+    setText("replayBlue", String(replay.blue));
+    setText("replayOrange", String(replay.orange));
+    const impactTick = $("replayImpactTick");
+    if (impactTick) {
+      impactTick.style.left = "68%";
+    }
+    sendState(true);
+  }
   function resetPitch() {
+    stopReplay();
+    clearReplayBuffer();
     applyArena(is2v2Mode(matchMode));
     cars = activeSlots().map(makeCar);
     ball = { x: CX, y: CY, vx: 0, vy: 0 };
@@ -3332,6 +3528,7 @@ function startBrowserGame() {
   }
   function finish() {
     if (!matchStats || phase === "over") return;
+    stopReplay();
     phase = "over";
     announce("");
     const winner = blue === orange ? null : blue > orange ? "blue" : "orange";
@@ -3366,12 +3563,39 @@ function startBrowserGame() {
   }
   function scoreGoal(team) {
     if (phase !== "playing") return;
+    const goalKey = matchSequence + ":" + (blue + orange + 1);
+    if (replay.lastGoalKey === goalKey) return;
+    replay.lastGoalKey = goalKey;
     team === "blue" ? blue++ : orange++;
     const outcome = matchStats.goal(team);
+    const touch = matchStats.lastTouch;
+    const assist = matchStats.assistTouch;
     phase = "goal";
     goalWait = 2;
     shake = 12;
     flash = 0.65;
+    // Snapshot exact buildup leading into the goal and enter brief passive net-settle tail.
+    recordReplayFrame();
+    replay.clip = extractReplayClip();
+    replay.impactIdx = Math.max(0, replay.clip.length - 1);
+    replay.phase = "tail";
+    replay.tailTimer = REPLAY_CONFIG.tailSeconds;
+    replay.active = false;
+    replay.team = team;
+    replay.outcome = outcome || "scored";
+    replay.scorerSlot = touch?.slot || null;
+    replay.scorerName = resolveScorerLabel(touch?.slot);
+    replay.assistName =
+      outcome !== "own" &&
+      assist &&
+      assist.team === team &&
+      assist.slot !== touch?.slot
+        ? resolveScorerLabel(assist.slot)
+        : "";
+    replay.goalX = ball.x;
+    replay.goalY = ball.y;
+    replay.blue = blue;
+    replay.orange = orange;
     const theme = arenas.theme;
     arenas.goalEvent(ball.x, ball.y, performance.now());
     burst(ball.x, ball.y, theme.accent, 49, 260, theme.id);
@@ -3941,6 +4165,40 @@ function startBrowserGame() {
       return;
     }
     if (phase === "goal") {
+      if (replay.phase === "tail") {
+        // Brief passive net-settle capture: player input is frozen while ball coasts into the net.
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
+        ball.vx *= Math.exp(-2.2 * dt);
+        ball.vy *= Math.exp(-2.2 * dt);
+        const goalEdgeX = replay.team === "blue" ? R + 34 : L - 34;
+        if (replay.team === "blue" && ball.x > goalEdgeX) {
+          ball.x = goalEdgeX;
+          ball.vx *= -0.2;
+        } else if (replay.team === "orange" && ball.x < goalEdgeX) {
+          ball.x = goalEdgeX;
+          ball.vx *= -0.2;
+        }
+        ball.y = clamp(ball.y, G1 + BR, G2 - BR);
+        replay.sampleAcc += dt;
+        if (replay.sampleAcc >= REPLAY_CONFIG.sampleDt) {
+          replay.sampleAcc -= REPLAY_CONFIG.sampleDt;
+          replay.clip.push(captureReplaySnapshot());
+        }
+        replay.tailTimer -= dt;
+        if (replay.tailTimer <= 0) {
+          replay.clip.push(captureReplaySnapshot());
+          startReplayPlayback();
+        }
+        return;
+      }
+      if (replay.phase === "playing") {
+        replay.elapsed += dt;
+        if (replay.elapsed >= REPLAY_CONFIG.duration) {
+          finishReplay();
+        }
+        return;
+      }
       goalWait -= dt;
       if (goalWait <= 0) {
         if (overtime || (time <= 0 && blue !== orange)) finish();
@@ -3950,6 +4208,11 @@ function startBrowserGame() {
     }
     if (phase !== "playing") return;
     matchStats.tick(dt);
+    replay.sampleAcc += dt;
+    if (replay.sampleAcc >= REPLAY_CONFIG.sampleDt) {
+      replay.sampleAcc -= REPLAY_CONFIG.sampleDt;
+      recordReplayFrame();
+    }
     const previousTime = time;
     time = Math.max(0, time - dt);
     if (previousTime > 30 && time <= 30) matchCallout("Thirty seconds remaining!", 2, 1650, true);
@@ -4288,7 +4551,220 @@ function startBrowserGame() {
     ctx.stroke();
     ctx.restore();
   }
+  function angleLerp(a, b, t) {
+    return a + angleDiff(b, a) * t;
+  }
+  function getReplayVignette() {
+    if (replayVigCanvas && replayVigW === W && replayVigH === H) {
+      return replayVigCanvas;
+    }
+    const off = document.createElement("canvas");
+    off.width = W;
+    off.height = H;
+    const g = off.getContext("2d");
+    const vig = g.createRadialGradient(
+      W / 2,
+      H / 2,
+      H * 0.28,
+      W / 2,
+      H / 2,
+      W * 0.62,
+    );
+    vig.addColorStop(0, "rgba(3, 8, 18, 0)");
+    vig.addColorStop(1, "rgba(3, 8, 18, 0.52)");
+    g.fillStyle = vig;
+    g.fillRect(0, 0, W, H);
+    replayVigCanvas = off;
+    replayVigW = W;
+    replayVigH = H;
+    return off;
+  }
+  function sampleReplayAt(normP) {
+    const clip = replay.clip;
+    const maxIdx = clip.length - 1;
+    // Map playback progress with dramatic slow-motion around the goal impact moment.
+    const impactP = replay.impactIdx / Math.max(1, maxIdx);
+    const slowStart = 0.56;
+    const slowEnd = 0.8;
+    const preSpan = Math.max(0.15, impactP - 0.1);
+    const impactSpan = Math.min(0.22, 1 - preSpan);
+    let clipP;
+    if (normP <= slowStart) {
+      clipP = (normP / slowStart) * preSpan;
+    } else if (normP <= slowEnd) {
+      clipP = preSpan + ((normP - slowStart) / (slowEnd - slowStart)) * impactSpan;
+    } else {
+      const afterStart = Math.min(1, preSpan + impactSpan);
+      clipP = afterStart + ((normP - slowEnd) / (1 - slowEnd)) * (1 - afterStart);
+    }
+    const f = clamp(clipP, 0, 1) * maxIdx;
+    const i0 = Math.floor(f);
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const u = f - i0;
+    return {
+      s0: clip[i0],
+      s1: clip[i1],
+      u,
+      isSlowMo: normP >= slowStart && normP <= slowEnd,
+    };
+  }
+  function drawReplayFrame() {
+    const normP = clamp(replay.elapsed / REPLAY_CONFIG.duration, 0, 1);
+    const { s0, s1, u, isSlowMo } = sampleReplayAt(normP);
+    const reduced = motionQuery.matches;
+    const lerp = (a, b) => a + (b - a) * u;
+
+    const rBall = {
+      x: lerp(s0.ball.x, s1.ball.x),
+      y: lerp(s0.ball.y, s1.ball.y),
+      vx: lerp(s0.ball.vx, s1.ball.vx),
+      vy: lerp(s0.ball.vy, s1.ball.vy),
+    };
+    const rCars = s0.cars.map((c0, idx) => {
+      const c1 = s1.cars[idx] || c0;
+      return {
+        slot: c0.slot,
+        team: c0.team,
+        x: lerp(c0.x, c1.x),
+        y: lerp(c0.y, c1.y),
+        vx: lerp(c0.vx, c1.vx),
+        vy: lerp(c0.vy, c1.vy),
+        a: angleLerp(c0.a, c1.a, u),
+        boost: lerp(c0.boost, c1.boost),
+        boosting: c0.boosting || c1.boosting,
+        cool: lerp(c0.cool, c1.cool),
+        trail: [],
+        color: c0.color,
+        id: c0.id,
+      };
+    });
+    const scorerCar =
+      rCars.find((c) => c.slot === replay.scorerSlot) || rCars[0];
+    const goalX = replay.team === "blue" ? R : L;
+
+    // 4-angle cinematic camera director.
+    let targetX = CX,
+      targetY = CY,
+      targetZoom = 1,
+      camLabel = "WIDE ARENA";
+    if (normP < 0.25) {
+      // Camera 1: Wide Arena View — attacking half + goal area.
+      camLabel = "WIDE ARENA";
+      targetX = lerp(CX, goalX, 0.26);
+      targetY = lerp(CY, rBall.y, 0.35);
+      targetZoom = reduced ? 1.05 : 1.14;
+    } else if (normP < 0.56) {
+      // Camera 2: Ball Tracking View — smooth follow with velocity lead.
+      camLabel = "BALL TRACKING";
+      targetX = rBall.x + rBall.vx * 0.08;
+      targetY = rBall.y + rBall.vy * 0.08;
+      targetZoom = reduced ? 1.18 : 1.48;
+    } else if (normP < 0.8) {
+      // Camera 3: Goal Impact View — tight dramatic slow-mo focus on goal entry.
+      camLabel = "GOAL IMPACT";
+      targetX = lerp(goalX, rBall.x, 0.45);
+      targetY = lerp(CY, rBall.y, 0.6);
+      targetZoom = reduced ? 1.28 : 1.95;
+    } else {
+      // Camera 4: Scoring Player View — follow scorer framed with the ball.
+      camLabel = "SCORER CAM";
+      targetX = scorerCar ? lerp(scorerCar.x, rBall.x, 0.38) : rBall.x;
+      targetY = scorerCar ? lerp(scorerCar.y, rBall.y, 0.38) : rBall.y;
+      targetZoom = reduced ? 1.2 : 1.62;
+    }
+
+    // Clamp viewport strictly inside the arena bounds so camera never clips outside walls.
+    const halfW = W / (2 * targetZoom);
+    const halfH = H / (2 * targetZoom);
+    targetX = clamp(targetX, halfW, W - halfW);
+    targetY = clamp(targetY, halfH, H - halfH);
+
+    // Smooth camera interpolation between angles.
+    const ease = reduced ? 0.14 : 0.11;
+    replay.camX += (targetX - replay.camX) * ease;
+    replay.camY += (targetY - replay.camY) * ease;
+    replay.camZoom += (targetZoom - replay.camZoom) * ease;
+    const cHalfW = W / (2 * replay.camZoom);
+    const cHalfH = H / (2 * replay.camZoom);
+    replay.camX = clamp(replay.camX, cHalfW, W - cHalfW);
+    replay.camY = clamp(replay.camY, cHalfH, H - cHalfH);
+    replay.camLabel = camLabel;
+    replay.slowMo = isSlowMo;
+
+    // Update futuristic replay overlay UI (dirty-checked).
+    setText("replayCamLabel", camLabel);
+    const slowEl = $("replaySlowMo");
+    if (slowEl && slowEl.hidden === isSlowMo) slowEl.hidden = !isSlowMo;
+    setWidth("replayProgress", (normP * 100).toFixed(1) + "%");
+
+    // Reuse existing renderer safely by temporarily swapping live references.
+    const savedBall = ball;
+    const savedCars = cars;
+    const savedPads = pads;
+    const format = carFormat(matchMode);
+    const currentSlot = currentPlayerSlot(CAR_COLOR_PROFILES[format].slots);
+    const accent = replay.team === "blue" ? "#49e4ff" : "#ff9a51";
+
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.scale(replay.camZoom, replay.camZoom);
+    ctx.translate(-replay.camX, -replay.camY);
+    if (isSlowMo && !reduced) {
+      const mShake = Math.sin(normP * 90) * 1.4;
+      ctx.translate(mShake, -mShake * 0.6);
+    }
+    try {
+      ball = rBall;
+      cars = rCars;
+      pads = savedPads.map((p, idx) => ({
+        x: p.x,
+        y: p.y,
+        cd: s0.padMask & (1 << idx) ? 0 : 1,
+      }));
+      drawField();
+      for (let i = 0; i < rCars.length; i++) {
+        const rc = rCars[i];
+        // Spotlight halo under the scoring player during Impact & Scorer Cam.
+        if (rc.slot === replay.scorerSlot && normP >= 0.56) {
+          ctx.save();
+          ctx.strokeStyle = accent;
+          ctx.globalAlpha = 0.55 + 0.3 * Math.sin(replay.elapsed * 9);
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(rc.x, rc.y, CR + 9, 0, TAU);
+          ctx.stroke();
+          ctx.restore();
+        }
+        drawCar(rc, rc.color, rc.id, currentSlot);
+      }
+      drawBall();
+      // Expanding impact ring during Goal Impact camera.
+      if (isSlowMo) {
+        const ringT = (normP - 0.56) / 0.24;
+        ctx.save();
+        ctx.strokeStyle = accent;
+        ctx.globalAlpha = (1 - ringT) * 0.7;
+        ctx.lineWidth = 4 * (1 - ringT * 0.5);
+        ctx.beginPath();
+        ctx.arc(replay.goalX, replay.goalY, BR + ringT * 95, 0, TAU);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } finally {
+      ball = savedBall;
+      cars = savedCars;
+      pads = savedPads;
+    }
+    ctx.restore();
+
+    // Cached cinematic vignette overlay.
+    ctx.drawImage(getReplayVignette(), 0, 0);
+  }
   function draw() {
+    if (replay.active && replay.phase === "playing") {
+      drawReplayFrame();
+      return;
+    }
     ctx.save();
     if (shake > 0.05) {
       ctx.translate(
@@ -5423,6 +5899,8 @@ function startBrowserGame() {
       }
     };
     $("perfToggle").onclick = togglePerfHud;
+    const skipBtn = $("skipReplay");
+    if (skipBtn) skipBtn.onclick = skipReplay;
     setupHostResults();
     setupArenaSelection();
     requestAnimationFrame(frame);
