@@ -130,6 +130,7 @@
               <small id="matchLabel">1V1 • BOT MATCH</small
               ><strong id="clock">1:30</strong
               ><small id="phaseLabel">KICKOFF</small>
+              <small id="activeArenaName" class="arena-name">Neon City</small>
             </div>
             <div class="team orange">
               <span id="orangeName">ORANGE / BOT</span
@@ -156,6 +157,7 @@
               </div>
             </div>
             <div id="announcement" class="announcement" hidden></div>
+            <p id="matchCallout" class="match-callout" role="status" hidden></p>
             <div
               id="perfHud"
               class="perf-hud"
@@ -179,7 +181,7 @@
               <div class="track"><i id="blueBar"></i></div>
             </div>
             <div class="matchactions">
-              <button id="sound" aria-pressed="false">Sound: off</button
+              <button id="sound" aria-pressed="true">Sound: on</button
               ><button id="pause" disabled>Pause</button
               ><button
                 id="fullscreen"
@@ -229,6 +231,10 @@
               <div class="track"><i id="orangeBar"></i></div>
             </div>
           </div>
+          <details id="liveStats" class="live-stats">
+            <summary>Player stats</summary>
+            <div id="liveStatsTable"></div>
+          </details>
         </section>
         <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
         <aside
@@ -350,9 +356,19 @@
               Change settings before kickoff or after a match.
             </p>
           </section>
+          <section class="panel side">
+            <h2>Arena Selection</h2>
+            <p class="hint" id="arenaPreference">Neon City</p>
+            <button id="chooseArena" type="button">Choose Arena</button>
+            <label class="audio-switch"><input id="adaptiveArena" type="checkbox" checked /> Adaptive decorative effects</label>
+          </section>
           <section id="gameCarCustomization" class="panel side car-customization" aria-labelledby="gameCarTitle">
             <h2 id="gameCarTitle">Car Customization</h2>
             <p class="hint">1v1 and 2v2 matches have separate color settings.</p>
+          </section>
+          <section class="panel side">
+            <h2>Audio Settings</h2>
+            <div id="hostAudioSettings" class="audio-settings"></div>
           </section>
           <section class="panel side">
             <p class="eyebrow">03 / CONTROLS</p>
@@ -376,6 +392,7 @@
               <div><small>BLUE WINS</small><b id="wins">0</b></div>
               <div><small>GOALS</small><b id="goals">0</b></div>
             </div>
+            <button id="settingsHistory" type="button">Match History</button>
           </section>
         </aside>
       </div>
@@ -463,6 +480,7 @@
           </div>
         </div>
         <div class="remote-overview">
+          <p id="padArenaName" class="pad-arena-name" hidden></p>
           <div class="remotehud">
             <div><small>BLUE</small><strong id="remoteBlue">0</strong></div>
             <div><small>TIME</small><strong id="remoteTime">1:30</strong></div>
@@ -541,9 +559,8 @@
           </div>
         </div>
         <div class="actions">
-          <button id="remoteStart" class="primary">Kick off / rematch</button
-          ><button id="remotePause">Pause / resume</button
-          ><button id="remoteReconnect" type="button" hidden>Reconnect</button>
+          <button id="remoteViewResults" type="button" hidden>View Results</button>
+          <button id="remoteReconnect" type="button" hidden>Reconnect</button>
         </div>
         <p id="phoneControlHint" class="hint" hidden>
           Push the stick where you want the car to go. Hold Boost or tap Dash
@@ -597,45 +614,10 @@
           </section>
 
           <p class="pad-sec-label">MATCH SETUP</p>
-          <label for="padMode">Game mode</label>
-          <select id="padMode">
-            <option value="bot">1 vs 1 • Computer rival</option>
-            <option value="local">1 vs 1 • Local controllers</option>
-            <option value="bot2v2">2 vs 2 • Bot match (bigger arena)</option>
-            <option value="local2v2">
-              2 vs 2 • Local / phones (bigger arena)
-            </option>
-          </select>
-          <label for="padDifficulty">Bot difficulty</label>
-          <select id="padDifficulty">
-            <option value="rookie">Rookie</option>
-            <option value="pro" selected>Pro</option>
-            <option value="elite">Elite</option>
-          </select>
-          <label for="padDuration">Match duration</label>
-          <select id="padDuration">
-            <option value="60">60 seconds</option>
-            <option value="90" selected>90 seconds</option>
-            <option value="180">3 minutes</option>
-            <option value="300">5 minutes</option>
-          </select>
-          <label for="padGraphics">Graphics quality</label>
-          <select id="padGraphics">
-            <option value="low">Low (max FPS)</option>
-            <option value="medium" selected>Medium (balanced)</option>
-            <option value="high">High (full glow)</option>
-          </select>
-          <div class="pad-toggle-row">
-            <button id="padSoundToggle" type="button" aria-pressed="false">
-              Sound: off
-            </button>
-            <button id="padPerfToggle" type="button" aria-pressed="false">
-              Perf HUD: off
-            </button>
-          </div>
-          <p id="padSettingsHint" class="hint">
-            Connect to the arena to change match settings.
-          </p>
+          <p id="padMatchInfo" class="hint">Waiting for the arena. Match settings are managed on the host.</p>
+
+          <p class="pad-sec-label">LOCAL AUDIO &amp; FEEDBACK</p>
+          <div id="padAudioSettings" class="audio-settings"></div>
 
           <p class="pad-sec-label">CONTROLS &amp; LAYOUT</p>
           <div class="pad-slider-head">
@@ -688,6 +670,95 @@
       </section>
       <a class="back" href="index.html">← Open arena</a>
     </main>
+    <dialog id="resultsDialog" class="match-dialog results-dialog" aria-labelledby="resultsTitle">
+      <div class="results-shell">
+        <header class="results-header">
+          <p id="resultsOutcome" class="results-outcome"></p>
+          <h2 id="resultsTitle">Match Results</h2>
+          <p id="resultsMeta" class="hint"></p>
+          <div class="result-score" aria-label="Final score">
+            <span><small>BLUE</small><b id="resultsBlue">0</b></span>
+            <i aria-hidden="true">–</i>
+            <span><small>ORANGE</small><b id="resultsOrange">0</b></span>
+          </div>
+        </header>
+        <section id="victoryStage" class="victory-stage" aria-label="Match celebration" hidden>
+          <div id="victoryConfetti" class="victory-confetti" aria-hidden="true"></div>
+          <div class="victory-trophy" aria-hidden="true">🏆</div>
+          <div id="victoryCars" class="victory-cars"></div>
+          <p id="victoryMvp" class="victory-mvp"></p>
+          <button id="skipCelebration" type="button">Skip celebration</button>
+        </section>
+        <section id="resultsReport" class="results-report">
+          <div id="resultsMvp" class="results-mvp"></div>
+          <p id="resultsSummary" class="results-summary"></p>
+          <div id="resultsTeams" class="results-teams"></div>
+          <section id="resultsAwardsSection" class="results-awards" aria-labelledby="resultsAwardsTitle">
+            <h3 id="resultsAwardsTitle">Player Awards</h3>
+            <ul id="resultsAwards"></ul>
+          </section>
+          <p id="rematchRequests" class="hint" role="status"></p>
+          <div class="results-actions">
+            <button id="resultRematch" type="button" class="primary">Rematch</button>
+            <button id="resultSettings" type="button">Change Settings</button>
+            <button id="resultArena" type="button">Change Arena</button>
+            <button id="resultMenu" type="button">Main Menu</button>
+            <button id="resultHistory" type="button">Match History</button>
+          </div>
+        </section>
+      </div>
+    </dialog>
+    <dialog id="arenaDialog" class="match-dialog arena-dialog" aria-labelledby="arenaTitle">
+      <div class="results-shell">
+        <header class="history-header">
+          <h2 id="arenaTitle">Arena Selection</h2>
+          <button id="arenaBack" type="button">Back</button>
+        </header>
+        <div id="arenaCards" class="arena-cards" role="group" aria-label="Arena choices"></div>
+        <div class="arena-preview" id="arenaPreviewSection" hidden>
+          <canvas id="arenaPreview" width="640" height="360" aria-label="Selected arena preview"></canvas>
+          <p id="arenaPreviewName"></p>
+        </div>
+        <div class="arena-actions">
+          <button id="arenaRandom" type="button" aria-pressed="false">Random Arena</button>
+          <button id="arenaShowPreview" type="button" aria-expanded="false" aria-controls="arenaPreviewSection">Preview Arena</button>
+          <button id="arenaPreviewAudio" type="button" aria-pressed="false">Preview Audio</button>
+          <button id="arenaConfirm" class="primary" type="button">Confirm Selection</button>
+        </div>
+        <p id="arenaSelectionStatus" class="hint" role="status"></p>
+      </div>
+    </dialog>
+    <dialog id="padResultsDialog" class="match-dialog pad-results-dialog" aria-labelledby="padResultsTitle">
+      <div class="results-shell">
+        <header class="results-header">
+          <p id="padResultOutcome" class="results-outcome"></p>
+          <h2 id="padResultsTitle">Match Results</h2>
+          <p id="padResultScore" class="hint"></p>
+        </header>
+        <div id="padResultPlayer"></div>
+        <p id="padResultStatus" class="hint" role="status"></p>
+        <div class="results-actions">
+          <button id="requestRematch" type="button" class="primary">Request Rematch</button>
+          <button id="closePadResults" type="button">Close</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="historyDialog" class="match-dialog history-dialog" aria-labelledby="historyTitle">
+      <div class="results-shell">
+        <header class="history-header">
+          <h2 id="historyTitle">Match History</h2>
+          <button id="closeHistory" type="button">Close</button>
+        </header>
+        <section aria-labelledby="careerTitle">
+          <h3 id="careerTitle">Career Statistics</h3>
+          <p class="hint">This arena device · Blue P1, when played without a phone controller.</p>
+          <div id="careerStats"></div>
+        </section>
+        <h3>Recent Matches</h3>
+        <div id="historyMatches" class="history-matches"></div>
+        <button id="clearHistory" type="button">Clear History</button>
+      </div>
+    </dialog>
     <template id="carCustomizationEditor">
       <div class="car-editor">
         <div class="car-slots" role="group" aria-label="Choose a car"></div>

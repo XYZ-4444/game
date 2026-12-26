@@ -1,7 +1,4 @@
 "use strict";
-// Browser entry point and optional dependency-free local phone host.
-if (typeof window === "undefined") startLanHost();
-else startBrowserGame();
 
 function normalizeCarColor(raw) {
   if (typeof raw !== "string") return null;
@@ -22,6 +19,1035 @@ function readCarColorEdit(message) {
   }
   return null;
 }
+
+function readRematchId(message) {
+  return typeof message.resultId === "string" && /^[a-z0-9]{1,16}-[1-9][0-9]{0,9}$/.test(message.resultId)
+    ? message.resultId
+    : null;
+}
+
+const PERFORMANCE_POINTS = {
+  goals: 100, assists: 50, saves: 50, onTarget: 20, touches: 2, ownGoals: -50,
+};
+const SCORE_ACTIONS = Object.entries(PERFORMANCE_POINTS);
+const MATCH_MODE_NAMES = {
+  bot: "1v1 Computer Rival",
+  local: "1v1 Local Controllers",
+  bot2v2: "2v2 Bot Match",
+  local2v2: "2v2 Local / Phone Controllers",
+};
+
+function performancePoints(player) {
+  return SCORE_ACTIONS.reduce((points, [stat, weight]) => points + player[stat] * weight, 0);
+}
+
+function shotAccuracy(player) {
+  return player.shots ? player.onTarget / player.shots : 0;
+}
+
+function matchAwards(players, winner) {
+  const ranked = players.filter((p) => (!winner || p.team === winner) && p.points > 0);
+  ranked.sort((a, b) =>
+    b.points - a.points ||
+    b.goals - a.goals ||
+    b.assists - a.assists ||
+    b.saves - a.saves ||
+    shotAccuracy(b) - shotAccuracy(a) ||
+    a.ownGoals - b.ownGoals,
+  );
+  const mvp = ranked[0]?.slot ?? null;
+  const awards = [
+    ["Golden Boot", (p) => p.goals],
+    ["Playmaker", (p) => p.assists],
+    ["Guardian", (p) => p.saves],
+    ["Sharpshooter", shotAccuracy],
+    ["Ball Master", (p) => p.touches],
+  ].flatMap(([name, value]) => {
+    const best = Math.max(...players.map(value));
+    return best > 0 ? [{ name, slots: players.filter((p) => value(p) === best).map((p) => p.slot) }] : [];
+  });
+  if (mvp) awards.unshift({ name: "MVP", slots: [mvp] });
+  return { mvp, awards };
+}
+
+function createMatchStats(slots, pitch, ballRadius) {
+  const players = Object.fromEntries(slots.map((slot) => [slot, {
+    goals: 0, assists: 0, shots: 0, onTarget: 0, saves: 0, touches: 0,
+    ownGoals: 0, boost: 0, distance: 0,
+  }]));
+  const contacts = Object.fromEntries(slots.map((slot) => [slot, {}]));
+  const left = pitch.L - ballRadius;
+  const right = pitch.R + ballRadius;
+  const mouthTop = pitch.G1 + ballRadius;
+  const mouthBottom = pitch.G2 - ballRadius;
+  const shotMargin = (mouthBottom - mouthTop) * 0.75;
+  let elapsed = 0;
+  let lastTouch = null;
+  let assistTouch = null;
+
+  // The existing drag limits the straight-line range to velocity / 0.4.
+  // Classify the shot at impact, without forecasting rebounds or later touches.
+  function goalLineY(x, y, vx, vy, direction) {
+    const distance = direction === 1 ? right - x : x - left;
+    const forwardSpeed = vx * direction;
+    const speed = Math.hypot(vx, vy);
+    if (forwardSpeed <= 0 || forwardSpeed * Math.min(1, 720 / speed) <= distance * 0.4)
+      return Infinity;
+    return y + (vy * Math.max(0, distance)) / forwardSpeed;
+  }
+
+  function onTarget(y) {
+    return y > mouthTop && y < mouthBottom;
+  }
+
+  function inShotLane(y) {
+    return y > mouthTop - shotMargin && y < mouthBottom + shotMargin;
+  }
+
+  function creditShot(player, touch, target) {
+    if (!touch.shot) {
+      player.shots++;
+      touch.shot = true;
+    }
+    if (target && !touch.target) {
+      player.onTarget++;
+      touch.target = true;
+    }
+  }
+
+  return {
+    tick(dt) {
+      elapsed += dt;
+    },
+    resetPossession() {
+      lastTouch = assistTouch = null;
+      for (const slot of slots) contacts[slot] = {};
+    },
+    movement(slot, boost, dx, dy) {
+      const player = players[slot];
+      player.boost += boost;
+      player.distance += Math.hypot(dx, dy);
+    },
+    impact(car, ball, vxBefore, vyBefore, impulse) {
+      if (impulse < 6) return false;
+      let saved = false;
+      const { slot, team } = car;
+      const player = players[slot];
+      const contact = contacts[slot];
+      const x = ball.x;
+      const y = ball.y;
+      const valid = impulse >= 12 &&
+        elapsed - (contact.hit ?? -Infinity) >= 0.10 &&
+        elapsed - (contact.counted ?? -Infinity) >= 0.35 &&
+        (elapsed - (contact.counted ?? -Infinity) >= 1.2 ||
+          Math.hypot(x - contact.x, y - contact.y) >= ballRadius * 2);
+      contact.hit = elapsed;
+      if (valid) {
+        player.touches++;
+        contact.counted = elapsed;
+        contact.x = x;
+        contact.y = y;
+      }
+      const direction = team === "blue" ? 1 : -1;
+      const samePlayer = lastTouch?.slot === slot;
+      if (lastTouch && !samePlayer) {
+        if (lastTouch.team === team) {
+          assistTouch = lastTouch;
+        } else {
+          assistTouch = null;
+          const distanceToOwnGoal = team === "blue" ? x - left : right - x;
+          if (lastTouch.target && distanceToOwnGoal <= (right - left) * 0.30 &&
+              onTarget(goalLineY(x, y, vxBefore, vyBefore, -direction)) &&
+              !onTarget(goalLineY(x, y, ball.vx, ball.vy, -direction))) {
+            player.saves++;
+            saved = true;
+          }
+        }
+      }
+      if (!samePlayer) lastTouch = { slot, team, at: elapsed, shot: false, target: false };
+      if (!samePlayer || valid) lastTouch.at = elapsed;
+      if (!valid) return saved;
+      const aimedY = goalLineY(x, y, ball.vx, ball.vy, direction);
+      if (!inShotLane(aimedY) || Math.hypot(ball.vx, ball.vy) < 145) return saved;
+      if (samePlayer && lastTouch.shot &&
+          !inShotLane(goalLineY(x, y, vxBefore, vyBefore, direction))) {
+        lastTouch.shot = lastTouch.target = false;
+      }
+      creditShot(player, lastTouch, onTarget(aimedY));
+      return saved;
+    },
+    goal(team) {
+      if (!lastTouch) return;
+      const scorer = players[lastTouch.slot];
+      if (lastTouch.team !== team) {
+        scorer.ownGoals++;
+        return "own";
+      }
+      scorer.goals++;
+      creditShot(scorer, lastTouch, true);
+      if (assistTouch && elapsed - assistTouch.at <= 6) {
+        players[assistTouch.slot].assists++;
+      }
+      return "scored";
+    },
+    snapshot(identify) {
+      return slots.map((slot) => {
+        const player = { slot, ...identify(slot), ...players[slot] };
+        player.points = performancePoints(player);
+        player.accuracy = Math.round(shotAccuracy(player) * 1000) / 10;
+        player.boost = Math.round(player.boost);
+        player.distance = Math.round(player.distance);
+        return player;
+      });
+    },
+    get duration() {
+      return Math.round(elapsed);
+    },
+  };
+}
+
+const AUDIO_LEVELS = {
+  master: ["Master volume", 70], music: ["Background music", 25],
+  engine: ["Engine", 50], effects: ["Gameplay effects", 65],
+  crowd: ["Crowd", 35], announcer: ["Announcer", 65], ui: ["UI sounds", 40],
+};
+
+const AUDIO_EVENTS = {
+  ui: [480, 720, 0.075, "sine", 0, 0.08],
+  touch: [240, 105, 0.09, "triangle", 0.28, 0.075],
+  shot: [156, 52, 0.24, "triangle", 0.7, 0.16],
+  ballWall: [330, 130, 0.10, "triangle", 0.25, 0.09],
+  post: [740, 460, 0.29, "triangle", 0.16, 0.115],
+  carHit: [112, 47, 0.20, "triangle", 0.67, 0.16],
+  carWall: [86, 42, 0.22, "triangle", 0.75, 0.15],
+  boost: [110, 380, 0.23, "triangle", 0.44, 0.105],
+  empty: [270, 110, 0.19, "triangle", 0.18, 0.075],
+  dash: [160, 430, 0.15, "triangle", 0.43, 0.12],
+  pad: [530, 790, 0.15, "sine", 0, 0.085],
+  count: [410, 345, 0.15, "triangle", 0, 0.11],
+  go: [430, 860, 0.24, "triangle", 0.09, 0.12],
+  goal: [220, 540, 0.68, "triangle", 0.28, 0.15],
+  ownGoal: [360, 105, 0.56, "triangle", 0.20, 0.12],
+  save: [380, 635, 0.32, "triangle", 0.19, 0.12],
+  overtime: [196, 392, 0.65, "triangle", 0.13, 0.13],
+  end: [620, 310, 0.54, "sine", 0.06, 0.13],
+};
+
+const MUSIC_SCENES = {
+  menu: [0.84, 0.58, [0, 4, 7, 11, 9, 7, 4, 2]],
+  customization: [0.79, 0.55, [7, 4, 0, 2, 9, 7, 11, 14]],
+  selection: [0.88, 0.57, [0, 7, 9, 4, 11, 7, 2, 4]],
+  match: [1, 0.75, [0, 4, 9, 7, 11, 4, 2, 7]],
+  final: [1.17, 0.81, [0, 7, 12, 11, 9, 7, 14, 11]],
+  overtime: [1.26, 0.83, [0, 2, 7, 12, 11, 9, 14, 7]],
+  victory: [0.98, 0.77, [0, 4, 7, 12, 16, 11, 14, 19]],
+  defeat: [0.72, 0.48, [11, 7, 4, 2, 0, 4, 2, -3]],
+  results: [0.76, 0.52, [0, 7, 4, 2, 9, 11, 7, 4]],
+};
+
+class AudioManager {
+  constructor(isController) {
+    this.isController = isController;
+    this.storageKey = "turbo-arena-audio-" + (isController ? "controller" : "host");
+    this.prefs = this.defaults();
+    try {
+      const stored = JSON.parse(localStorage.getItem(this.storageKey));
+      for (const key of Object.keys(this.prefs)) {
+        if (typeof stored?.[key] !== typeof this.prefs[key]) continue;
+        this.prefs[key] = typeof this.prefs[key] === "number"
+          ? Math.max(0, Math.min(100, stored[key]))
+          : stored[key];
+      }
+    } catch {}
+    this.context = null;
+    this.voices = new Map();
+    this.tracks = [];
+    this.nodes = new Set();
+    this.cooldowns = new Map();
+    this.reaction = 0;
+    this.theme = null;
+    this.scene = "menu";
+    this.lastCarUpdate = -Infinity;
+    this.activeVoice = null;
+    this.nextVoice = null;
+    this.duckUntil = 0;
+  }
+
+  defaults() {
+    return {
+      ...Object.fromEntries(Object.entries(AUDIO_LEVELS).map(([key, [, level]]) => [key, level])),
+      muted: false, speech: true, spatial: true, musicEnabled: true,
+      feedback: false, vibration: false,
+    };
+  }
+
+  get audible() {
+    return this.context?.state === "running" && !this.prefs.muted && this.prefs.master > 0;
+  }
+
+  async unlock() {
+    if (this.prefs.muted || (this.isController && !this.prefs.feedback)) return false;
+    try {
+      if (!this.context) this.initialize();
+      if (this.context.state !== "running") await this.context.resume();
+      return this.context.state === "running";
+    } catch {
+      return false;
+    }
+  }
+
+  initialize() {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) throw new Error("Web Audio unavailable");
+    const c = this.context = new Context();
+    this.master = c.createGain();
+    this.master.gain.value = 0;
+    const limiter = c.createDynamicsCompressor();
+    limiter.threshold.value = -17;
+    limiter.knee.value = 16;
+    limiter.ratio.value = 7;
+    limiter.attack.value = 0.004;
+    limiter.release.value = 0.2;
+    this.master.connect(limiter).connect(c.destination);
+    this.buses = {};
+    for (const key of ["music", "engine", "effects", "crowd", "ui"]) {
+      const bus = c.createGain();
+      bus.connect(this.master);
+      this.buses[key] = bus;
+    }
+    this.musicDuck = c.createGain();
+    this.musicDuck.connect(this.buses.music);
+    this.noise = c.createBuffer(1, c.sampleRate * 2, c.sampleRate);
+    const data = this.noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    this.applyPreferences();
+    if (!this.isController) this.scheduler = setInterval(() => this.serviceMusic(), 70);
+  }
+
+  setPreferences(changes) {
+    Object.assign(this.prefs, changes);
+    try { localStorage.setItem(this.storageKey, JSON.stringify(this.prefs)); } catch {}
+    this.applyPreferences();
+  }
+
+  applyPreferences() {
+    if (this.prefs.muted || !this.prefs.speech || !this.prefs.announcer || !this.prefs.master)
+      this.cancelSpeech();
+    if (!this.context) return;
+    const at = this.context.currentTime;
+    this.master.gain.setTargetAtTime(this.prefs.muted ? 0 : this.prefs.master / 100, at, 0.045);
+    for (const [name, bus] of Object.entries(this.buses)) {
+      const enabled = name !== "music" || this.prefs.musicEnabled;
+      bus.gain.setTargetAtTime(enabled ? this.prefs[name] / 100 : 0, at, 0.055);
+    }
+    if (this.prefs.muted || !this.prefs.master) this.silenceEnvironment();
+  }
+
+  filter(type, frequency, q) {
+    const filter = this.context.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.value = frequency;
+    filter.Q.value = q;
+    return filter;
+  }
+
+  output(bus, pan) {
+    if (!this.prefs.spatial || !pan || !this.context.createStereoPanner)
+      return { input: bus, panner: null };
+    const panner = this.context.createStereoPanner();
+    panner.pan.value = pan;
+    panner.connect(bus);
+    return { input: panner, panner };
+  }
+
+  oneShot(source, gain, at, span, level, destination, extra = null) {
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, level), at + Math.min(0.02, span / 4));
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + span);
+    gain.connect(destination);
+    this.nodes.add(source);
+    source.onended = () => {
+      this.nodes.delete(source);
+      source.disconnect();
+      gain.disconnect();
+      extra?.disconnect();
+    };
+    source.start(at);
+    source.stop(at + span + 0.015);
+  }
+
+  tone(destination, at, span, from, to, level, waveform) {
+    const c = this.context;
+    const source = c.createOscillator();
+    const gain = c.createGain();
+    source.type = waveform;
+    source.frequency.setValueAtTime(from, at);
+    source.frequency.exponentialRampToValueAtTime(Math.max(25, to), at + span);
+    source.connect(gain);
+    this.oneShot(source, gain, at, span, level, destination);
+  }
+
+  hiss(destination, at, span, frequency, q, level) {
+    const c = this.context;
+    const source = c.createBufferSource();
+    const filter = this.filter("bandpass", frequency, q);
+    const gain = c.createGain();
+    source.buffer = this.noise;
+    source.connect(filter).connect(gain);
+    this.oneShot(source, gain, at, span, level, destination, filter);
+  }
+
+  play(key, pan = 0, intensity = 1) {
+    if (!this.audible || (this.isController && (key !== "ui" || !this.prefs.feedback))) return;
+    const channel = key === "ui" ? "ui" : "effects";
+    if (!this.prefs[channel] || this.nodes.size > 54) return;
+    const t = this.context.currentTime;
+    if ((this.cooldowns.get(key) ?? -Infinity) > t) return;
+    this.cooldowns.set(key, t + (["carHit", "carWall", "touch", "ballWall"].includes(key) ? 0.10 : 0.15));
+    const [from, to, span, wave, noise, gain] = AUDIO_EVENTS[key];
+    const timbre = key === "ui" ? null : this.theme;
+    const pitch = timbre?.pitch || 1;
+    const level = gain * Math.max(0.25, Math.min(1.25, intensity));
+    const { input, panner } = this.output(this.buses[channel], pan);
+    this.tone(input, t, span, from * pitch, to * pitch, level, timbre?.digital && noise > 0.2 ? "sawtooth" : wave);
+    if (noise) this.hiss(input, t, span, timbre?.impact || 660, 0.75, level * noise);
+    if (key === "goal" || key === "save" || key === "overtime" || key === "go") {
+      this.tone(input, t + 0.08, span * 0.7, to * pitch * 1.5, to * pitch * 1.6, level * 0.35, "sine");
+    }
+    if (panner) setTimeout(() => panner.disconnect(), (span + 0.18) * 1000);
+    if (["shot", "goal", "ownGoal", "save", "overtime", "end"].includes(key))
+      this.duck(key === "goal" || key === "ownGoal" ? 1.2 : 0.65);
+  }
+
+  duck(seconds) {
+    if (!this.context || this.isController) return;
+    const t = this.context.currentTime;
+    this.duckUntil = Math.max(this.duckUntil, t + seconds);
+    const param = this.musicDuck.gain;
+    param.cancelScheduledValues(t);
+    param.setTargetAtTime(0.29, t, 0.055);
+    param.setTargetAtTime(1, this.duckUntil, 0.32);
+  }
+
+  say(text, priority = 1) {
+    if (!this.audible || this.isController || !this.prefs.speech || !this.prefs.announcer ||
+        !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+    if (this.activeVoice && priority <= this.activeVoice.priority) {
+      // Discard incidental commentary while another call is playing.
+      if (priority >= 4 && priority >= (this.nextVoice?.priority || 0))
+        this.nextVoice = { text, priority, expires: performance.now() + 3500 };
+      return;
+    }
+    if (this.activeVoice) this.cancelSpeech();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-US";
+    utterance.rate = 1.13;
+    utterance.volume = Math.min(0.72, 0.86 * this.prefs.announcer * this.prefs.master / 10000);
+    this.activeVoice = { utterance, priority };
+    this.duck(Math.min(5, 0.8 + text.length / 17));
+    const done = () => {
+      if (this.activeVoice?.utterance !== utterance) return;
+      clearTimeout(this.speechTimeout);
+      this.activeVoice = null;
+      const next = this.nextVoice;
+      this.nextVoice = null;
+      if (next && next.expires >= performance.now()) this.say(next.text, next.priority);
+    };
+    utterance.onend = utterance.onerror = done;
+    this.speechTimeout = setTimeout(() => {
+      if (this.activeVoice?.utterance !== utterance) return;
+      this.cancelSpeech();
+    }, 6500);
+    try { window.speechSynthesis.speak(utterance); } catch { done(); }
+  }
+
+  cancelSpeech() {
+    this.nextVoice = null;
+    clearTimeout(this.speechTimeout);
+    if (!this.activeVoice) return;
+    this.activeVoice = null;
+    window.speechSynthesis?.cancel();
+  }
+
+  setScene(scene, theme) {
+    this.scene = scene;
+    this.theme = theme;
+  }
+
+  serviceMusic() {
+    if (!this.audible || document.hidden || !this.prefs.musicEnabled || !this.prefs.music || !this.theme) return;
+    const c = this.context;
+    const at = c.currentTime;
+    const key = this.theme.id + ":" + this.scene;
+    let track = this.tracks.at(-1);
+    if (!track || track.key !== key) {
+      if (track) {
+        track.until = at + 0.55;
+        track.gain.gain.setTargetAtTime(0.0001, at, 0.11);
+      }
+      const [tempo, volume, melody] = MUSIC_SCENES[this.scene];
+      const gain = c.createGain();
+      gain.gain.value = 0.0001;
+      gain.connect(this.musicDuck);
+      gain.gain.setTargetAtTime(volume, at, 0.15);
+      track = { key, gain, theme: this.theme, scene: this.scene, melody, beat: 60 / (this.theme.bpm * tempo), next: at + 0.04, count: 0, until: Infinity };
+      this.tracks.push(track);
+      if (this.tracks.length > 2) this.tracks.shift().gain.disconnect();
+    }
+    while (this.tracks[0]?.until < at) this.tracks.shift().gain.disconnect();
+    for (const part of this.tracks) {
+      if (part.next < at - 0.15) part.next = at + 0.03;
+      while (part.next < at + 0.15 && part.next < part.until) {
+        this.musicStep(part);
+        part.next += part.beat / 2;
+        part.count++;
+      }
+    }
+  }
+
+  musicStep(track) {
+    const { gain, theme, scene, melody, beat, next, count } = track;
+    const step = count % 16;
+    const root = theme.root * 2 ** (theme.progression[Math.floor(count / 16) % 4] / 12);
+    const notes = scene === "defeat" ? [0, 3, 7] : theme.chord;
+    const tense = scene === "final" || scene === "overtime";
+    const subdued = scene === "defeat" || scene === "results";
+    if (step === 0) {
+      for (const offset of notes) {
+        const pitch = root * 2 ** ((offset + 12) / 12);
+        this.tone(gain, next, beat * 6.5, pitch, pitch, 0.025, "sine");
+      }
+    }
+    if (step % 4 === 0 || (!subdued && step % 4 === 2)) {
+      const bass = root * (step % 8 === 6 ? 1.5 : 1);
+      this.tone(gain, next, beat * (subdued ? 1.5 : 0.72), bass, bass, 0.075, theme.bass);
+      if (!subdued) this.tone(gain, next, 0.13, 104, 43, 0.099, "sine");
+    }
+    if (!subdued && step % 4 === 2)
+      this.hiss(gain, next, 0.11, theme.drum, 0.55, 0.044);
+    if (tense && step % 2 === 1)
+      this.hiss(gain, next, 0.045, 4200, 0.7, 0.024);
+    if (step % (subdued ? 4 : 2) === 0 || (tense && step % 4 === 3)) {
+      const note = melody[Math.floor(count / 2) % melody.length];
+      const pitch = root * 2 ** ((24 + note) / 12);
+      this.tone(gain, next + (step % 4 === 2 ? 0.026 : 0), beat * 0.64, pitch, pitch, 0.041, theme.lead);
+    }
+  }
+
+  loopNoise() {
+    const source = this.context.createBufferSource();
+    source.buffer = this.noise;
+    source.loop = true;
+    source.start(0, Math.random() * this.noise.duration);
+    return source;
+  }
+
+  createEngine() {
+    const c = this.context;
+    const gain = c.createGain();
+    const motor = c.createOscillator();
+    const motorFilter = this.filter("lowpass", 240, 1);
+    const air = c.createGain();
+    const airFilter = this.filter("bandpass", 750, 1);
+    const noise = this.loopNoise();
+    const output = c.createStereoPanner ? c.createStereoPanner() : c.createGain();
+    gain.gain.value = air.gain.value = 0;
+    motor.type = this.theme.motor;
+    motor.frequency.value = this.theme.engine;
+    motor.connect(motorFilter).connect(gain).connect(output);
+    noise.connect(airFilter).connect(air).connect(output);
+    output.connect(this.buses.engine);
+    motor.start();
+    return { motor, motorFilter, gain, air, airFilter, output, noise, speed: 0 };
+  }
+
+  stopEngine(voice) {
+    const t = this.context.currentTime;
+    voice.gain.gain.setTargetAtTime(0, t, 0.035);
+    voice.air.gain.setTargetAtTime(0, t, 0.035);
+    voice.motor.stop(t + 0.15);
+    voice.noise.stop(t + 0.15);
+    voice.noise.onended = () => {
+      for (const key of ["output", "motor", "noise", "motorFilter", "airFilter", "gain", "air"]) voice[key].disconnect();
+    };
+  }
+
+  silenceEnvironment() {
+    for (const voice of this.voices.values()) this.stopEngine(voice);
+    this.voices.clear();
+    if (this.crowd) this.crowd.gain.gain.setTargetAtTime(0, this.context.currentTime, 0.12);
+  }
+
+  react(level) {
+    if (this.audible) this.reaction = Math.max(this.reaction, level);
+  }
+
+  update(now, cars, active, stadium, tension, panForX) {
+    if (!this.audible || this.isController || document.hidden || !this.theme || now - this.lastCarUpdate < 45) return;
+    const elapsed = Math.min(0.3, (now - this.lastCarUpdate) / 1000);
+    this.lastCarUpdate = now;
+    const t = this.context.currentTime;
+    const carsAudible = active && this.prefs.engine > 0;
+    for (const [slot, voice] of this.voices) {
+      if (carsAudible && cars.some((car) => car.slot === slot)) continue;
+      this.stopEngine(voice);
+      this.voices.delete(slot);
+    }
+    if (carsAudible) {
+      for (const car of cars) {
+        const speed = Math.hypot(car.vx, car.vy);
+        if (!Number.isFinite(speed) || !Number.isFinite(car.a)) continue;
+        let voice = this.voices.get(car.slot);
+        if (!voice) {
+          voice = this.createEngine();
+          this.voices.set(car.slot, voice);
+        }
+        const rev = Math.min(1, speed / 560);
+        const acceleration = Math.max(-1, Math.min(1, (speed - voice.speed) / Math.max(elapsed * 560, 1)));
+        const skid = Math.min(1, Math.abs(car.vy * Math.cos(car.a) - car.vx * Math.sin(car.a)) / 120);
+        voice.motor.frequency.setTargetAtTime(this.theme.engine * (1 + 2.6 * rev + acceleration * 0.2), t, 0.08);
+        voice.motorFilter.frequency.setTargetAtTime(180 + rev * 640 + Math.max(0, acceleration) * 310, t, 0.09);
+        voice.gain.gain.setTargetAtTime(0.018 + rev * 0.040 + Math.max(0, acceleration) * 0.014, t, 0.08);
+        voice.airFilter.frequency.setTargetAtTime(car.boosting ? this.theme.boost : car.audioBrake ? 1780 : 930, t, 0.065);
+        voice.air.gain.setTargetAtTime((car.boosting ? 0.092 : 0) + skid * 0.055 + (car.audioBrake ? rev * 0.06 : 0), t, 0.07);
+        if (voice.output.pan) voice.output.pan.setTargetAtTime(this.prefs.spatial ? panForX(car.x) : 0, t, 0.075);
+        voice.speed = speed;
+      }
+    }
+    if (!this.crowd && stadium && this.prefs.crowd) {
+      const source = this.loopNoise();
+      const filter = this.filter("bandpass", this.theme.crowd, 0.7);
+      const voices = this.filter("bandpass", 1370, 2.1);
+      const swell = this.context.createGain();
+      const gain = this.context.createGain();
+      gain.gain.value = 0;
+      swell.gain.value = 0;
+      source.connect(filter).connect(gain);
+      source.connect(voices).connect(swell).connect(gain);
+      gain.connect(this.buses.crowd);
+      this.crowd = { source, filter, voices, swell, gain };
+    }
+    if (this.crowd) {
+      this.reaction *= Math.exp(-elapsed * 1.10);
+      const swell = 0.88 + 0.07 * Math.sin(t * 2.37) + 0.05 * Math.sin(t * 4.13);
+      this.crowd.filter.frequency.setTargetAtTime(this.theme.crowd + tension * 380 + this.reaction * 610, t, 0.30);
+      this.crowd.voices.frequency.setTargetAtTime(1170 + this.reaction * 780 + 250 * swell, t, 0.22);
+      this.crowd.swell.gain.setTargetAtTime(0.22 + swell * this.reaction * 0.60, t, 0.18);
+      this.crowd.gain.gain.setTargetAtTime(stadium ? (0.036 + tension * 0.048 + this.reaction * 0.23) * swell : 0, t, 0.15);
+    }
+  }
+
+  visibility() {
+    if (!this.context) return;
+    if (document.hidden) {
+      this.cancelSpeech();
+      this.silenceEnvironment();
+      this.context.suspend().catch(() => {});
+    } else if (!this.prefs.muted) {
+      this.context.resume().catch(() => {});
+    }
+  }
+
+  dispose() {
+    this.cancelSpeech();
+    clearInterval(this.scheduler);
+    if (this.context && this.context.state !== "closed") this.context.close().catch(() => {});
+  }
+}
+
+const ARENA_THEMES = {
+  neon: {
+    id: "neon", name: "Neon City", description: "Night skyline, violet rails and a reflective blue pitch.",
+    sky: ["#101334", "#38235a"], surface: ["#152e48", "#16253d"],
+    accent: "#77a5ff", light: "#e68aff", lines: "#6889ac", ground: "#101b34",
+    engine: 62, motor: "sawtooth", boost: 1420, impact: 850, crowd: 870, pitch: 1.04,
+    bpm: 119, root: 43.65, progression: [0, -3, 4, 2], chord: [0, 3, 7], bass: "triangle", lead: "triangle", drum: 1020,
+  },
+  space: {
+    id: "space", name: "Space Arena", description: "Orbital dome, starlight and white-blue energy goals.",
+    sky: ["#040b20", "#202e51"], surface: ["#23394a", "#142738"],
+    accent: "#79eaff", light: "#dceaff", lines: "#6f8da4", ground: "#0d1b2c",
+    engine: 55, motor: "triangle", boost: 2450, impact: 1300, crowd: 610, pitch: 1.22,
+    bpm: 94, root: 36.71, progression: [0, 5, 2, -2], chord: [0, 5, 9], bass: "sine", lead: "sine", drum: 790,
+  },
+  desert: {
+    id: "desert", name: "Desert Stadium", description: "Amber sunset, canyon silhouettes and a copper pitch.",
+    sky: ["#39213e", "#9f5738"], surface: ["#4a3a25", "#2d2923"],
+    accent: "#ffc479", light: "#fff1ac", lines: "#a18c63", ground: "#2b2125",
+    engine: 44, motor: "sawtooth", boost: 760, impact: 440, crowd: 460, pitch: 0.78,
+    bpm: 107, root: 41.20, progression: [0, 3, -2, 5], chord: [0, 3, 7], bass: "triangle", lead: "sine", drum: 520,
+  },
+  cyber: {
+    id: "cyber", name: "Cyber Arena", description: "Green circuitry, holographic rails and hex-grid turf.",
+    sky: ["#051522", "#123745"], surface: ["#103f3a", "#102726"],
+    accent: "#64f9cb", light: "#81eaff", lines: "#64a59d", ground: "#071f26",
+    engine: 75, motor: "square", boost: 1830, impact: 1680, crowd: 966, pitch: 1.34, digital: true,
+    bpm: 132, root: 49, progression: [0, 2, -3, 5], chord: [0, 4, 7], bass: "triangle", lead: "triangle", drum: 1630,
+  },
+};
+const ARENA_IDS = Object.keys(ARENA_THEMES);
+
+function arenaTheme(id) {
+  return Object.hasOwn(ARENA_THEMES, id) ? ARENA_THEMES[id] : ARENA_THEMES.neon;
+}
+
+class ArenaManager {
+  constructor() {
+    this.selected = "neon";
+    try {
+      const saved = localStorage.getItem("turbo-arena-arena");
+      if (saved === "random" || ARENA_IDS.includes(saved)) this.selected = saved;
+    } catch {}
+    this.active = this.selected === "random" ? "neon" : this.selected;
+    this.matchArena = null;
+    this.effects = Array.from({ length: 34 }, (_, i) => ({
+      x: this.seed(i + 35), y: this.seed(i + 130), speed: 0.009 + this.seed(i + 247) * 0.023,
+    }));
+    this.goal = null;
+    this.adaptive = true;
+    try { this.adaptive = localStorage.getItem("turbo-arena-adaptive") !== "off"; } catch {}
+    this.slowSamples = 0;
+    this.fastSamples = 0;
+    this.reduced = false;
+    this.sampleAt = 0;
+  }
+
+  get theme() {
+    return arenaTheme(this.active);
+  }
+
+  select(id, ready) {
+    if (id !== "random" && !ARENA_IDS.includes(id)) return;
+    this.selected = id;
+    if (ready && id !== "random") this.active = id;
+    try { localStorage.setItem("turbo-arena-arena", id); } catch {}
+  }
+
+  beginMatch() {
+    if (this.selected === "random") {
+      const choices = ARENA_IDS.filter((id) => id !== this.matchArena);
+      this.active = choices[Math.floor(Math.random() * choices.length)];
+    } else this.active = this.selected;
+    this.matchArena = this.active;
+    this.goal = null;
+  }
+
+  sample(now, frameMs, running) {
+    if (!this.adaptive || !running || now - this.sampleAt < 1000) return;
+    this.sampleAt = now;
+    this.slowSamples = frameMs > 24 ? this.slowSamples + 1 : 0;
+    this.fastSamples = frameMs < 19 ? this.fastSamples + 1 : 0;
+    if (this.slowSamples >= 3) this.reduced = true;
+    if (this.fastSamples >= 6) this.reduced = false;
+  }
+
+  quality(quality) {
+    if (!this.adaptive || !this.reduced) return quality;
+    return quality === "high" ? "medium" : "low";
+  }
+
+  seed(index) {
+    const n = Math.sin(index * 91.767 + 10.15) * 43758.5453;
+    return n - Math.floor(n);
+  }
+
+  background(g, pitch, theme, quality) {
+    const { W, H, L, R, T, B, CORNER, G1, G2, CENTER_R, PEN_W, PEN_H } = pitch;
+    const cx = W / 2, cy = H / 2;
+    const sky = g.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, theme.sky[0]);
+    sky.addColorStop(0.60, theme.sky[1]);
+    sky.addColorStop(1, theme.ground);
+    g.fillStyle = sky;
+    g.fillRect(0, 0, W, H);
+    this.scenery(g, pitch, theme);
+    g.save();
+    g.beginPath();
+    g.roundRect(L, T, R - L, B - T, CORNER);
+    g.clip();
+    const surface = g.createLinearGradient(L, T, R, B);
+    surface.addColorStop(0, theme.surface[0]);
+    surface.addColorStop(0.52, theme.surface[1]);
+    surface.addColorStop(1, theme.surface[0]);
+    g.fillStyle = surface;
+    g.fillRect(L, T, R - L, B - T);
+    g.globalAlpha = theme.id === "cyber" ? 0.13 : 0.07;
+    g.strokeStyle = theme.accent;
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = L + 24; x < R; x += 34) {
+      g.moveTo(x, T);
+      g.lineTo(theme.id === "desert" ? x + 38 : x, B);
+    }
+    for (let y = T + 24; y < B; y += 28) {
+      g.moveTo(L, y);
+      g.lineTo(R, y);
+    }
+    g.stroke();
+    if (theme.id === "cyber") {
+      for (let x = L + 70; x < R; x += 115) {
+        for (const y of [T + 42, B - 42]) {
+          g.beginPath();
+          for (let j = 0; j < 6; j++) {
+            const a = j * Math.PI / 3;
+            g.lineTo(x + Math.cos(a) * 18, y + Math.sin(a) * 18);
+          }
+          g.closePath();
+          g.stroke();
+        }
+      }
+    }
+    if (theme.id === "neon" || theme.id === "space") {
+      const gloss = g.createLinearGradient(0, T, 0, B);
+      gloss.addColorStop(0, theme.accent + "32");
+      gloss.addColorStop(0.30, theme.accent + "00");
+      gloss.addColorStop(0.75, theme.light + "00");
+      gloss.addColorStop(1, theme.light + "26");
+      g.fillStyle = gloss;
+      g.globalAlpha = 0.65;
+      g.fillRect(L, T, R - L, B - T);
+    }
+    g.restore();
+
+    g.strokeStyle = theme.lines;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(cx, T);
+    g.lineTo(cx, B);
+    g.moveTo(cx + CENTER_R, cy);
+    g.arc(cx, cy, CENTER_R, 0, Math.PI * 2);
+    g.stroke();
+    g.fillStyle = theme.lines;
+    g.beginPath();
+    g.arc(cx, cy, 4, 0, Math.PI * 2);
+    g.fill();
+    this.goals(g, pitch, theme, quality);
+    g.fillStyle = theme.light + "33";
+    g.font = "800 22px system-ui";
+    g.textAlign = "center";
+    g.fillText(theme.name.toUpperCase(), cx, cy + 34);
+  }
+
+  scenery(g, { W, H, L, R, T, B }, theme) {
+    const { id, accent, light } = theme;
+    if (id === "neon") {
+      for (let i = 0; i < W / 26; i++) {
+        const h = 16 + this.seed(i) * 54;
+        const x = i * 26;
+        g.fillStyle = i % 2 ? "#11192e" : "#1e2042";
+        g.fillRect(x, T + 7 - h, 20, h);
+        g.fillRect(x - 7, B - 6, 25, Math.max(12, h - 5));
+        g.fillStyle = i % 3 ? accent + "70" : light + "b0";
+        for (let y = T + 5 - h; y < T - 4; y += 8) {
+          g.fillRect(x + 4, y, 4, 3);
+          if (this.seed(i + y) > 0.3) g.fillRect(x + 12, y, 4, 3);
+        }
+      }
+      g.font = "bold 9px system-ui";
+      g.fillStyle = light;
+      g.fillText("NEON CITY", L + 34, T - 8);
+      g.fillStyle = accent;
+      g.fillText("NIGHT LEAGUE", R - 104, B + 19);
+    } else if (id === "space") {
+      for (let i = 0; i < 125; i++) {
+        g.fillStyle = i % 7 ? "#b1d1ef85" : "#ffffff";
+        g.fillRect(this.seed(i + 340) * W, this.seed(i + 517) * H, i % 7 ? 1 : 2, 1);
+      }
+      const planet = g.createRadialGradient(W * 0.89, 2, 4, W * 0.94, T + 14, 89);
+      planet.addColorStop(0, "#bcceff");
+      planet.addColorStop(0.62, "#415f83");
+      planet.addColorStop(1, "#121a32");
+      g.fillStyle = planet;
+      g.beginPath();
+      g.arc(W * 0.94, T + 14, 68, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = "#a2efff64";
+      g.lineWidth = 2;
+      for (let i = 0; i < 4; i++) {
+        g.beginPath();
+        g.ellipse(W / 2, H / 2, W / 2 - 7 - i * 12, H / 2 - 8 - i * 5, 0, Math.PI, Math.PI * 2);
+        g.stroke();
+      }
+    } else if (id === "desert") {
+      g.fillStyle = "#ffd08d";
+      g.beginPath();
+      g.arc(W * 0.82, T + 6, 38, 0, Math.PI * 2);
+      g.fill();
+      for (let row = 0; row < 2; row++) {
+        g.fillStyle = row ? "#3a2427" : "#66363c";
+        g.beginPath();
+        g.moveTo(0, T + 34);
+        for (let i = 0; i <= 24; i++)
+          g.lineTo(i * W / 24, T + 19 - this.seed(i + row * 24) * (row ? 27 : 53));
+        g.lineTo(W, H);
+        g.lineTo(0, H);
+        g.fill();
+      }
+      for (let i = 0; i < W / 37; i++) {
+        g.fillStyle = i % 2 ? "#815738" : "#563927";
+        g.fillRect(i * 37 + 5, B + 7, 23, 10);
+      }
+    } else {
+      g.strokeStyle = accent + "45";
+      g.lineWidth = 1;
+      for (let i = 0; i < W / 24; i++) {
+        const x = i * 24;
+        const y = 4 + this.seed(i) * (T - 10);
+        g.beginPath();
+        g.moveTo(x, 0);
+        g.lineTo(x, y);
+        g.lineTo(x + 12, y);
+        g.lineTo(x + 12, T + 3);
+        g.stroke();
+        g.fillStyle = light + "75";
+        g.fillRect(x + 12, B + 6 + this.seed(i + 20) * 20, 8, 2);
+      }
+    }
+    g.globalAlpha = 0.35;
+    for (let x = L + 15; x < R; x += 22) {
+      g.fillStyle = this.seed(x) > 0.5 ? accent : light;
+      g.fillRect(x, T - 5, 10, 2);
+      g.fillRect(x, B + 4, 10, 2);
+    }
+    g.globalAlpha = 1;
+  }
+
+  goals(g, { L, R, T, B, CORNER, CY, G1, G2, PEN_W, PEN_H }, theme, quality) {
+    for (const [x, team, side] of [[L, "#49e4ff", -1], [R, "#ff9a51", 1]]) {
+      const depth = 45 * side;
+      g.fillStyle = team + "29";
+      g.fillRect(Math.min(x, x + depth), G1, 45, G2 - G1);
+      g.strokeStyle = team;
+      g.lineWidth = 3;
+      g.strokeRect(Math.min(x, x + depth), G1, 45, G2 - G1);
+      g.lineWidth = 1;
+      g.globalAlpha = 0.43;
+      g.beginPath();
+      for (let y = G1 + 9; y < G2; y += 10) {
+        g.moveTo(x, y);
+        g.lineTo(x + depth, y);
+      }
+      for (let dx = 9; dx < 45; dx += 9) {
+        g.moveTo(x + dx * side, G1);
+        g.lineTo(x + dx * side, G2);
+      }
+      g.stroke();
+      g.globalAlpha = 1;
+      g.strokeStyle = theme.lines;
+      g.strokeRect(side < 0 ? x : x - PEN_W, CY - PEN_H / 2, PEN_W, PEN_H);
+      g.strokeStyle = theme.accent;
+      g.lineWidth = theme.id === "desert" ? 5 : 3;
+      if (quality === "high") {
+        g.shadowColor = theme.accent;
+        g.shadowBlur = 11;
+      }
+      if (theme.id === "cyber") g.setLineDash([13, 3]);
+      const curveX = x - side * CORNER;
+      g.beginPath();
+      g.moveTo(curveX, T);
+      g.arcTo(x, T, x, G1, CORNER);
+      g.lineTo(x, G1);
+      g.moveTo(x, G2);
+      g.arcTo(x, B, curveX, B, CORNER);
+      g.lineTo(curveX, B);
+      g.stroke();
+      g.setLineDash([]);
+      g.shadowBlur = 0;
+      for (const y of [G1, G2]) {
+        g.fillStyle = theme.id === "desert" ? theme.light : team;
+        if (theme.id === "cyber" || theme.id === "desert") {
+          g.fillRect(x - 5, y - 5, 10, 10);
+        } else {
+          g.beginPath();
+          g.arc(x, y, theme.id === "space" ? 7 : 5, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+    }
+  }
+
+  preview(canvas, pitch, id) {
+    const g = canvas.getContext("2d");
+    if (!g) return;
+    g.save();
+    g.scale(canvas.width / pitch.W, canvas.height / pitch.H);
+    this.background(g, pitch, arenaTheme(id), "medium");
+    g.restore();
+  }
+
+  goalEvent(x, y, now) {
+    this.goal = { x, y, start: now, id: this.active };
+  }
+
+  drawEffects(g, pitch, now, quality, reducedMotion) {
+    const goal = this.goal;
+    const theme = this.theme;
+    const tier = reducedMotion ? "low" : this.quality(quality);
+    if (tier !== "low") {
+      const count = tier === "high" ? 34 : 14;
+      g.save();
+      for (let i = 0; i < count; i++) {
+        const dot = this.effects[i];
+        const x = (dot.x + now * dot.speed / 1000) % 1 * pitch.W;
+        const y = dot.y * pitch.H;
+        if (x > pitch.L + 12 && x < pitch.R - 12 && y > pitch.T + 10 && y < pitch.B - 10) continue;
+        g.globalAlpha = 0.20 + (Math.sin(now * 0.002 + i) + 1) * 0.17;
+        g.fillStyle = i % 3 ? theme.accent : theme.light;
+        g.fillRect(x, y, theme.id === "desert" ? 5 : 2, theme.id === "cyber" ? 2 : 1.5);
+      }
+      g.fillStyle = theme.light;
+      g.globalAlpha = 0.26 + Math.sin(now * 0.003) * 0.16;
+      const sweep = (now / 20) % (pitch.R - pitch.L);
+      if (theme.id === "cyber") {
+        g.fillRect(pitch.L + sweep, pitch.T - 5, 18, 2);
+        g.fillRect(pitch.R - sweep, pitch.B + 4, 18, 2);
+      } else if (theme.id === "neon") {
+        g.fillRect(pitch.L + 27, pitch.T - 17, 88, 12);
+        g.fillRect(pitch.R - 112, pitch.B + 8, 76, 12);
+      } else if (theme.id === "space" && tier === "high") {
+        g.fillRect(pitch.L + sweep, pitch.T - 18, 3, 11);
+      }
+      g.restore();
+    }
+    if (!goal) return;
+    const t = (now - goal.start) / 1000;
+    if (t >= 0.85) {
+      this.goal = null;
+      return;
+    }
+    const range = 25 + t * (theme.id === "desert" ? 200 : 280);
+    g.save();
+    g.globalAlpha = (1 - t / 0.85) * (reducedMotion ? 0.30 : 0.75);
+    g.strokeStyle = theme.accent;
+    g.lineWidth = theme.id === "desert" ? 6 : 3;
+    if (tier === "high") {
+      g.shadowColor = theme.accent;
+      g.shadowBlur = 12;
+    }
+    if (tier === "low") {
+      g.strokeRect(goal.x - 18, goal.y - 18, 36, 36);
+    } else if (theme.id === "cyber") {
+      g.strokeRect(goal.x - range, goal.y - range, range * 2, range * 2);
+      g.strokeStyle = theme.light;
+      g.strokeRect(goal.x - range * 0.72, goal.y - range * 0.72, range * 1.44, range * 1.44);
+    } else {
+      g.beginPath();
+      g.ellipse(goal.x, goal.y, range, range * (theme.id === "desert" ? 0.45 : 0.78), 0, 0, Math.PI * 2);
+      g.stroke();
+      if (theme.id === "space" || theme.id === "neon") {
+        g.beginPath();
+        g.strokeStyle = theme.light;
+        g.arc(goal.x, goal.y, range * 0.62, 0, Math.PI * 2);
+        g.stroke();
+      }
+    }
+    g.restore();
+  }
+}
+
+// Browser entry point and optional dependency-free local phone host.
+if (typeof window === "undefined") startLanHost();
+else startBrowserGame();
 
 function startBrowserGame() {
   const $ = (id) => document.getElementById(id);
@@ -147,6 +1173,8 @@ function startBrowserGame() {
     phoneSlot ||
     (ALL_SLOTS.includes(params.get("team")) ? params.get("team") : "blue");
   const role = isPad ? "controller" : "game";
+  const audioManager = new AudioManager(isPad);
+  const arenas = isPad ? null : new ArenaManager();
   const carColorsByFormat = {
     "1v1": loadCarColors(CAR_COLOR_PROFILES["1v1"]),
     "2v2": loadCarColors(CAR_COLOR_PROFILES["2v2"]),
@@ -812,6 +1840,7 @@ function startBrowserGame() {
     return null;
   }
   window.addEventListener("keydown", (e) => {
+    if ($("resultsDialog").open || $("padResultsDialog").open || $("historyDialog").open || $("arenaDialog").open) return;
     if (e.target.matches("select,input,textarea")) return;
     if (e.target.matches("button") && e.key === "Enter") return;
     const a = routeKey(e);
@@ -820,9 +1849,8 @@ function startBrowserGame() {
       if (!isPad) keyboardCar = a[0];
       held.add(a.join(":"));
       inputChanged();
-    } else if (!e.repeat && e.key.toLowerCase() === "p") {
-      if (isPad) post("action", { action: "pause" });
-      else togglePause();
+    } else if (!e.repeat && !isPad && e.key.toLowerCase() === "p") {
+      togglePause();
     } else if (!e.repeat && !isPad && e.key.toLowerCase() === "f") {
       toggleFullscreen();
     } else if (!e.repeat && !isPad && e.key.toLowerCase() === "g") {
@@ -844,9 +1872,11 @@ function startBrowserGame() {
   window.addEventListener("blur", clearInput);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearInput();
+    audioManager.visibility();
   });
   window.addEventListener("pagehide", () => {
     leaving = true;
+    audioManager.dispose();
     clearInput();
     post("bye");
     socket?.close();
@@ -872,57 +1902,11 @@ function startBrowserGame() {
       $("remotePhase").textContent = online
         ? (remoteState?.phase || "READY").toUpperCase()
         : "OFFLINE";
-      $("remoteStart").disabled = $("remotePause").disabled = !online;
-      const canEdit =
-        online && ["ready", "over"].includes(remoteState?.phase || "ready");
-      if ($("padMode")) {
-        $("padMode").disabled = !canEdit;
-        $("padDifficulty").disabled = !canEdit;
-        $("padDuration").disabled = !canEdit;
-        $("padGraphics").disabled = !online;
-        $("padSoundToggle").disabled = !online;
-        $("padPerfToggle").disabled = !online;
-        $("padSettingsHint").textContent = !online
-          ? "Connect to the arena to change match settings."
-          : canEdit
-            ? "Changes apply to the arena right away."
-            : "Match in progress. Mode, difficulty & duration unlock after full time.";
-        if (remoteState) {
-          const modalHidden = $("padSettingsModal").hidden;
-          const active = document.activeElement;
-          if (
-            (modalHidden || active !== $("padMode")) &&
-            VALID_MODES.includes(remoteState.mode)
-          ) {
-            $("padMode").value = remoteState.mode;
-          }
-          if (
-            (modalHidden || active !== $("padDifficulty")) &&
-            VALID_DIFFICULTIES.includes(remoteState.difficulty)
-          ) {
-            $("padDifficulty").value = remoteState.difficulty;
-          }
-          if (modalHidden || active !== $("padDuration")) {
-            syncDurationSelect(
-              $("padDuration"),
-              $("padMode").value,
-              remoteState.duration,
-            );
-          }
-          if (
-            (modalHidden || active !== $("padGraphics")) &&
-            VALID_GFX.includes(remoteState.graphics)
-          ) {
-            $("padGraphics").value = remoteState.graphics;
-          }
-          const sndOn = !!remoteState.sound;
-          $("padSoundToggle").setAttribute("aria-pressed", String(sndOn));
-          $("padSoundToggle").textContent = "Sound: " + (sndOn ? "on" : "off");
-          const hudOn = !!remoteState.perfHud;
-          $("padPerfToggle").setAttribute("aria-pressed", String(hudOn));
-          $("padPerfToggle").textContent = "Perf HUD: " + (hudOn ? "on" : "off");
-        }
-      }
+      setText("padMatchInfo", online && remoteState
+        ? MATCH_MODE_NAMES[remoteState.mode] + " · " + fmt(remoteState.duration)
+        : "Waiting for the arena. Match settings are managed on the host.");
+      syncPadResults(online);
+      syncPadArena(online);
       if (!remoteState) return;
       $("remoteBlue").textContent = remoteState.blue;
       $("remoteOrange").textContent = remoteState.orange;
@@ -1047,6 +2031,10 @@ function startBrowserGame() {
       ) {
         peer.dashTapAt = now;
       }
+      if (matchStats && phase !== "over" && ALL_SLOTS.includes(peer.slot)) {
+        if (peer.slot === "blue") careerEligible = false;
+        if (!matchHumanSlots.has(peer.slot)) matchHumanSlots.add(peer.slot);
+      }
       peer.input = message.input;
       peer.inputAt = now;
       peer.inputPerfAt = performance.now();
@@ -1056,10 +2044,22 @@ function startBrowserGame() {
       sendState(true);
       isNew = true;
     } else if (message.type === "action") {
-      if (message.action === "start") startMatch();
-      if (message.action === "pause") togglePause();
-      if (message.action === "settings")
-        applyRemoteSettings(message, message.slot);
+      if (message.action === "settings" && ALL_SLOTS.includes(peer.slot) &&
+          typeof message.name === "string") {
+        const name = cleanName(message.name);
+        if ((slotNames[peer.slot] || "") !== name) {
+          slotNames[peer.slot] = name;
+          updateModeLabels();
+          sendState(true);
+        }
+      }
+      if (message.action === "rematch-request" && message.role === "controller" &&
+          phase === "over" && peer.slot === message.slot && finalResult?.id === readRematchId(message) &&
+          finalResult.players.some((player) => player.slot === peer.slot) && !rematchRequests.has(peer.slot)) {
+        rematchRequests.add(peer.slot);
+        renderRematchRequests();
+        sendState(true);
+      }
       if (message.action === "car-color" && message.role === "controller") {
         const edit = readCarColorEdit(message);
         const format = carFormat(matchMode);
@@ -1432,47 +2432,23 @@ function startBrowserGame() {
               },
               true,
             );
-          } else if (
-            data.type === "action" &&
-            ["start", "pause"].includes(data.action)
-          ) {
-            receive(
+          } else if (data.type === "action" && kind === "ctrl" &&
+                     slotConns.get(peerSlot)?.ctrl === conn &&
+                     ["settings", "rematch-request"].includes(data.action)) {
+            const fields = data.action === "settings"
+              ? (typeof data.name === "string" ? { name: cleanName(data.name) } : null)
+              : (readRematchId(data) ? { resultId: data.resultId } : null);
+            if (fields) receive(
               {
                 type: "action",
                 id: peerId,
                 role: "controller",
                 slot: peerSlot,
                 action: data.action,
+                ...fields,
               },
               true,
             );
-          } else if (data.type === "action" && data.action === "settings") {
-            const fields = {};
-            if (VALID_MODES.includes(data.mode)) fields.mode = data.mode;
-            if (VALID_DIFFICULTIES.includes(data.difficulty))
-              fields.difficulty = data.difficulty;
-            if (VALID_GFX.includes(data.graphics))
-              fields.graphics = data.graphics;
-            if (typeof data.sound === "boolean") fields.sound = data.sound;
-            if (typeof data.perfHud === "boolean")
-              fields.perfHud = data.perfHud;
-            if (typeof data.name === "string")
-              fields.name = cleanName(data.name);
-            const d = Number(data.duration);
-            if ([60, 90, 180, 300, 600, 900].includes(d)) fields.duration = d;
-            if (Object.keys(fields).length) {
-              receive(
-                {
-                  type: "action",
-                  id: peerId,
-                  role: "controller",
-                  slot: peerSlot,
-                  action: "settings",
-                  ...fields,
-                },
-                true,
-              );
-            }
           } else if (data.type === "action" && data.action === "car-color" &&
                      kind === "ctrl" && slotConns.get(peerSlot)?.ctrl === conn) {
             const edit = readCarColorEdit(data);
@@ -1865,15 +2841,24 @@ function startBrowserGame() {
     countdown = 0,
     goalWait = 0,
     overtime = false,
-    goalTeam = "",
     lastFrame = 0,
     lastSync = 0,
     shake = 0,
     flash = 0,
     particles = [],
-    audio = null,
-    sound = false,
     pads = [];
+  let matchStats = null;
+  let matchSequence = 0;
+  let careerEligible = false;
+  let finalResult = null;
+  let lastLiveStatsAt = 0;
+  const impactCounters = {};
+  const impactTimes = {};
+  let lastSoundTick = -Infinity;
+  let lastCallout = -Infinity;
+  let calloutTimer = null;
+  const matchHumanSlots = new Set();
+  const rematchRequests = new Set();
   const activeSlots = () =>
     CAR_COLOR_PROFILES[carFormat(matchMode)].slots;
   const isBotSlot = (s) => {
@@ -1930,6 +2915,7 @@ function startBrowserGame() {
     if (savedGfx && GFX_PRESETS[savedGfx]) graphics = savedGfx;
   } catch {}
   let bgCanvas = null;
+  let bgCacheKey = "";
   let ballCanvas = null;
   const _lastHud = {};
   const _hudEls = {};
@@ -1953,117 +2939,13 @@ function startBrowserGame() {
     bgCanvas = null;
     ballCanvas = null;
   }
-  function buildBgCache() {
+  function buildBgCache(cacheKey) {
     const off = document.createElement("canvas");
     off.width = W;
     off.height = H;
-    const g = off.getContext("2d");
-    const useGlow = graphics !== "low";
-    g.fillStyle = "#07101d";
-    g.fillRect(0, 0, W, H);
-    for (let x = 15; x < W; x += 24) {
-      g.fillStyle = x < CX ? "#49e4ff" : "#ff9a51";
-      g.globalAlpha = 0.11 + 0.08 * Math.sin(x * 2.1);
-      g.fillRect(x, 12, 13, 14);
-      g.fillRect(x, H - 26, 13, 14);
-    }
-    g.globalAlpha = 1;
-    g.save();
-    g.beginPath();
-    g.roundRect(L, T, R - L, B - T, CORNER);
-    g.clip();
-    g.fillStyle = "#0e323a";
-    g.fillRect(L, T, R - L, B - T);
-    for (let i = 0; i < 10; i++) {
-      g.fillStyle = i % 2 ? "#123840" : "#10313a";
-      g.fillRect(L + (i * (R - L)) / 10, T, (R - L) / 10, B - T);
-    }
-    g.restore();
-    g.strokeStyle = "#3f757d";
-    g.lineWidth = 2;
-    g.beginPath();
-    g.roundRect(L, T, R - L, B - T, CORNER);
-    g.stroke();
-    g.strokeStyle = "#52848a";
-    g.lineWidth = 2;
-    g.beginPath();
-    g.moveTo(CX, T);
-    g.lineTo(CX, B);
-    g.stroke();
-    g.beginPath();
-    g.arc(CX, CY, CENTER_R, 0, TAU);
-    g.stroke();
-    g.fillStyle = "#52848a";
-    g.beginPath();
-    g.arc(CX, CY, 4, 0, TAU);
-    g.fill();
-    for (const [x, c, sign] of [
-      [L, "#49e4ff", 1],
-      [R, "#ff9a51", -1],
-    ]) {
-      g.fillStyle = sign === 1 ? "#163c50" : "#4a302a";
-      g.fillRect(sign === 1 ? x - 45 : x, G1, 45, G2 - G1);
-      g.strokeStyle = c;
-      g.lineWidth = 3;
-      g.strokeRect(sign === 1 ? x - 45 : x, G1, 45, G2 - G1);
-      g.globalAlpha = 0.32;
-      g.lineWidth = 1;
-      g.beginPath();
-      for (let y = G1 + 10; y < G2; y += 10) {
-        g.moveTo(x, y);
-        g.lineTo(x - sign * 45, y);
-      }
-      for (let dx = 8; dx < 45; dx += 8) {
-        g.moveTo(x - sign * dx, G1);
-        g.lineTo(x - sign * dx, G2);
-      }
-      g.stroke();
-      g.globalAlpha = 1;
-      g.strokeStyle = "#49727d";
-      g.lineWidth = 2;
-      g.strokeRect(
-        sign === 1 ? x : x - PEN_W,
-        CY - PEN_H / 2,
-        PEN_W,
-        PEN_H,
-      );
-      if (useGlow) {
-        g.shadowColor = c;
-        g.shadowBlur = 10;
-      }
-      g.strokeStyle = c;
-      g.lineWidth = 3;
-      g.beginPath();
-      if (sign === 1) {
-        g.moveTo(L + CORNER, T);
-        g.arc(L + CORNER, T + CORNER, CORNER, -Math.PI / 2, Math.PI, true);
-        g.lineTo(L, G1);
-        g.moveTo(L, G2);
-        g.lineTo(L, B - CORNER);
-        g.arc(L + CORNER, B - CORNER, CORNER, Math.PI, Math.PI / 2, true);
-      } else {
-        g.moveTo(R - CORNER, T);
-        g.arc(R - CORNER, T + CORNER, CORNER, -Math.PI / 2, 0, false);
-        g.lineTo(R, G1);
-        g.moveTo(R, G2);
-        g.lineTo(R, B - CORNER);
-        g.arc(R - CORNER, B - CORNER, CORNER, 0, Math.PI / 2, false);
-      }
-      g.stroke();
-      g.shadowBlur = 0;
-      g.fillStyle = c;
-      g.beginPath();
-      g.arc(x, G1, 5, 0, TAU);
-      g.arc(x, G2, 5, 0, TAU);
-      g.fill();
-    }
-    g.font = "900 26px system-ui";
-    g.textAlign = "center";
-    g.fillStyle = "#d5ffff12";
-    g.fillText("TURBO-ARENA", CX, CY + 8);
-    g.font = "700 11px system-ui";
-    g.fillText("CAR FOOTBALL", CX, CY + 26);
+    arenas.background(off.getContext("2d"), ARENAS[carFormat(matchMode)], arenas.theme, arenas.quality(graphics));
     bgCanvas = off;
+    bgCacheKey = cacheKey;
   }
   function buildBallCache() {
     const pad = 16;
@@ -2074,7 +2956,7 @@ function startBrowserGame() {
     const g = off.getContext("2d");
     const cx = size / 2;
     const cy = size / 2;
-    if (graphics !== "low") {
+    if (arenas.quality(graphics) !== "low") {
       g.shadowColor = "#e1f7ff";
       g.shadowBlur = 12;
     }
@@ -2110,9 +2992,9 @@ function startBrowserGame() {
     if (canvas.width !== W || canvas.height !== H) {
       canvas.width = W;
       canvas.height = H;
+      invalidateCaches();
     }
     pads = a.pads.map(([x, y]) => ({ x, y, cd: 0 }));
-    invalidateCaches();
   }
   applyArena(false);
   cars = activeSlots().map(makeCar);
@@ -2149,11 +3031,16 @@ function startBrowserGame() {
         mode: matchMode,
         difficulty,
         graphics,
-        sound,
+        sound: !audioManager.prefs.muted,
+        arena: arenas.active,
+        arenaChoice: arenas.selected,
+        sequence: matchSequence,
+        impacts: { ...impactCounters },
         perfHud: perf.showHud,
         names: { ...slotNames },
         carColors: carColorsByFormat[carFormat(matchMode)],
         carColorReplies: { ...carColorReplies },
+        ...(finalResult && { result: finalResult, rematchSlots: [...rematchRequests] }),
         duration: Number($("duration").value) || 90,
         blue,
         orange,
@@ -2241,6 +3128,7 @@ function startBrowserGame() {
   }
   function lockSetup(on) {
     for (const k of ["mode", "difficulty", "duration"]) $(k).disabled = on;
+    $("chooseArena").disabled = on;
     $("setupHint").textContent = on
       ? "Match in progress. Settings unlock when it ends."
       : "Change settings before kickoff or after a match.";
@@ -2253,13 +3141,19 @@ function startBrowserGame() {
     particles = [];
     shake = 0;
     flash = 0;
+    if (arenas) arenas.goal = null;
     refreshCarEditor();
   }
   function kickoff() {
     resetPitch();
+    matchStats.resetPossession();
     countdown = 3;
     phase = "countdown";
+    updateArenaLabel();
     announce("3");
+    refreshAudioScene();
+    audioManager.play("count");
+    audioManager.say("Three!", 3);
   }
   function updateModeLabels() {
     const m = matchMode;
@@ -2295,90 +3189,6 @@ function startBrowserGame() {
           : "BLUE / YOU";
     }
   }
-  function applyRemoteSettings(payload, fromSlot) {
-    if (isPad || !payload || typeof payload !== "object") return;
-    let changed = false;
-    // Display name, graphics, sound, and perf HUD can change anytime.
-    if (typeof payload.name === "string" && ALL_SLOTS.includes(fromSlot)) {
-      const cleaned = cleanName(payload.name);
-      if ((slotNames[fromSlot] || "") !== cleaned) {
-        if (cleaned) slotNames[fromSlot] = cleaned;
-        else delete slotNames[fromSlot];
-        updateModeLabels();
-        changed = true;
-      }
-    }
-    if (VALID_GFX.includes(payload.graphics) && graphics !== payload.graphics) {
-      graphics = payload.graphics;
-      $("graphics").value = graphics;
-      try {
-        localStorage.setItem("turbo-arena-graphics", graphics);
-      } catch {}
-      invalidateCaches();
-      changed = true;
-    }
-    if (typeof payload.perfHud === "boolean" && perf.showHud !== payload.perfHud) {
-      togglePerfHud();
-      changed = true;
-    }
-    if (typeof payload.sound === "boolean" && sound !== payload.sound) {
-      sound = payload.sound;
-      if (sound) {
-        try {
-          if (!audio)
-            audio = new (window.AudioContext || window.webkitAudioContext)();
-          if (audio.state === "suspended") audio.resume().catch(() => {});
-        } catch {}
-      }
-      $("sound").textContent = "Sound: " + (sound ? "on" : "off");
-      $("sound").setAttribute("aria-pressed", String(sound));
-      changed = true;
-    }
-    // Mode, difficulty & duration only apply before kickoff or after a match.
-    const canMatchEdit = ["ready", "over"].includes(phase);
-    let pitchChanged = false;
-    if (canMatchEdit) {
-      if (
-        VALID_MODES.includes(payload.mode) &&
-        $("mode").value !== payload.mode
-      ) {
-        $("mode").value = payload.mode;
-        matchMode = payload.mode;
-        pitchChanged = true;
-        changed = true;
-      }
-      if (
-        VALID_DIFFICULTIES.includes(payload.difficulty) &&
-        difficulty !== payload.difficulty
-      ) {
-        difficulty = payload.difficulty;
-        $("difficulty").value = difficulty;
-        updateModeLabels();
-        changed = true;
-      }
-      const modeNow = $("mode").value;
-      const prevDur = Number($("duration").value);
-      const nextDur = syncDurationSelect(
-        $("duration"),
-        modeNow,
-        payload.duration !== undefined ? payload.duration : prevDur,
-      );
-      if (nextDur !== prevDur) {
-        if (phase === "ready") time = nextDur;
-        changed = true;
-      }
-      if (pitchChanged) {
-        time = Number($("duration").value) || 90;
-        updateModeLabels();
-        resetPitch();
-        if (typeof syncQrLayout === "function") syncQrLayout();
-        connection();
-      }
-    }
-    if (!changed) return;
-    hud();
-    sendState(true);
-  }
   function startMatch() {
     if (isPad) return;
     if (phase === "paused") {
@@ -2389,6 +3199,20 @@ function startBrowserGame() {
     matchMode = $("mode").value;
     difficulty = $("difficulty").value;
     time = syncDurationSelect($("duration"), matchMode);
+    const isRematch = phase === "over";
+    hideResults();
+    resetCallout();
+    audioManager.cancelSpeech();
+    audioManager.silenceEnvironment();
+    arenas.beginMatch();
+    updateArenaLabel();
+    finalResult = null;
+    rematchRequests.clear();
+    matchSequence++;
+    careerEligible = !live("blue");
+    matchHumanSlots.clear();
+    for (const s of activeSlots()) if (!isBotSlot(s)) matchHumanSlots.add(s);
+    matchStats = createMatchStats(activeSlots(), ARENAS[carFormat(matchMode)], BR);
     blue = orange = 0;
     overtime = false;
     updateModeLabels();
@@ -2397,6 +3221,7 @@ function startBrowserGame() {
     $("pause").textContent = "Pause";
     lockSetup(true);
     kickoff();
+    if (isRematch) audioManager.say("Let's go again! Three!", 4);
     hud();
     sendState(true);
     connection();
@@ -2418,12 +3243,31 @@ function startBrowserGame() {
       );
       $("pause").textContent = "Resume";
     }
+    refreshAudioScene();
     hud();
     sendState(true);
   }
   function finish() {
+    if (!matchStats || phase === "over") return;
     phase = "over";
     announce("");
+    const winner = blue === orange ? null : blue > orange ? "blue" : "orange";
+    const players = matchStats.snapshot(resultIdentity);
+    finalResult = {
+      id: id + "-" + matchSequence,
+      arena: arenas.active,
+      date: Date.now(),
+      mode: matchMode,
+      difficulty,
+      blue,
+      orange,
+      winner,
+      duration: matchStats.duration,
+      overtime,
+      players,
+      ...matchAwards(players, winner),
+    };
+    saveMatchHistory(finalResult, careerEligible);
     record.played++;
     record.goals += blue;
     if (blue > orange) record.wins++;
@@ -2433,69 +3277,73 @@ function startBrowserGame() {
     renderRecord();
     lockSetup(false);
     $("pause").disabled = true;
-    overlay(
-      "FULL TIME",
-      blue > orange ? "BLUE WINS!" : orange > blue ? "ORANGE WINS!" : "DRAW!",
-      `${blue} – ${orange} • ${blue === orange ? "The match ends level." : "Ready for the rematch?"}`,
-      "Rematch →",
-    );
-    sfx("end");
     hud();
     sendState(true);
+    showResults(finalResult);
   }
   function scoreGoal(team) {
     if (phase !== "playing") return;
     team === "blue" ? blue++ : orange++;
-    goalTeam = team;
+    const outcome = matchStats.goal(team);
     phase = "goal";
     goalWait = 2;
     shake = 12;
     flash = 0.65;
-    burst(ball.x, ball.y, team === "blue" ? "#49e4ff" : "#ff9a51", 75, 280);
+    const theme = arenas.theme;
+    arenas.goalEvent(ball.x, ball.y, performance.now());
+    burst(ball.x, ball.y, theme.accent, 49, 260, theme.id);
+    burst(ball.x, ball.y, theme.light, 26, 310, theme.id);
     announce(
       team.toUpperCase() + " GOAL!",
       team === "blue" ? "#49e4ff" : "#ff9a51",
     );
-    sfx("goal");
+    audioManager.play(outcome === "own" ? "ownGoal" : "goal", pitchPan(ball.x));
+    audioManager.react(1);
+    const first = blue + orange === 1;
+    if (outcome === "own" || overtime || first) {
+      const call = overtime ? "Golden goal!" : outcome === "own" ? "Own goal!" : "First goal!";
+      matchCallout(call, 6, 1500, true);
+    }
     hud();
     sendState(true);
   }
-  function sfx(type) {
-    if (!sound || !audio) return;
-    try {
-      const t = audio.currentTime;
-      const seq =
-        type === "goal"
-          ? [330, 440, 550, 660]
-          : type === "end"
-            ? [440, 330, 220]
-            : type === "dash"
-              ? [160, 280]
-              : type === "hit"
-                ? [95]
-                : type === "pad"
-                  ? [660, 880]
-                  : [440];
-      seq.forEach((f, i) => {
-        const o = audio.createOscillator(),
-          g = audio.createGain(),
-          start = t + i * 0.09;
-        o.type = type === "hit" ? "triangle" : "sine";
-        o.frequency.setValueAtTime(f, start);
-        g.gain.setValueAtTime(0.0001, start);
-        g.gain.exponentialRampToValueAtTime(
-          type === "hit" ? 0.035 : 0.075,
-          start + 0.01,
-        );
-        g.gain.exponentialRampToValueAtTime(0.0001, start + 0.12);
-        o.connect(g).connect(audio.destination);
-        o.start(start);
-        o.stop(start + 0.13);
-      });
-    } catch {}
+  function pitchPan(x) {
+    return Number.isFinite(x) ? Math.max(-0.65, Math.min(0.65, (x - CX) / Math.max(1, R - CX) * 0.65)) : 0;
   }
-  function burst(x, y, color, n, speed) {
-    const preset = GFX_PRESETS[graphics] || GFX_PRESETS.medium;
+
+  function resetCallout() {
+    clearTimeout(calloutTimer);
+    $("matchCallout").hidden = true;
+    lastCallout = -Infinity;
+  }
+
+  function matchCallout(text, priority, duration = 1400, force = false) {
+    const now = performance.now();
+    if (!force && now - lastCallout < 2500) return;
+    lastCallout = now;
+    setText("matchCallout", text);
+    $("matchCallout").hidden = false;
+    clearTimeout(calloutTimer);
+    calloutTimer = setTimeout(() => { $("matchCallout").hidden = true; }, duration);
+    audioManager.say(text, priority);
+  }
+
+  function noteImpact(slot, strength) {
+    if (strength < 145) return;
+    const now = performance.now();
+    if (now - (impactTimes[slot] ?? -Infinity) < 250) return;
+    impactTimes[slot] = now;
+    impactCounters[slot] = (impactCounters[slot] || 0) + 1;
+  }
+
+  function wallImpact(entity, speed, post = false) {
+    if (speed < 24) return;
+    audioManager.play(entity === ball ? (post ? "post" : "ballWall") : "carWall", pitchPan(entity.x), speed / 255);
+    if (entity !== ball) noteImpact(entity.slot, speed);
+  }
+
+  function burst(x, y, color, n, speed, shape = null) {
+    const preset = GFX_PRESETS[arenas.quality(graphics)];
     const count = Math.max(2, Math.round(n * preset.burstScale));
     for (let i = 0; i < count; i++) {
       if (particles.length >= preset.maxParticles) break;
@@ -2508,6 +3356,7 @@ function startBrowserGame() {
         vy: Math.sin(a) * v,
         life: 0.25 + Math.random() * 0.55,
         color,
+        shape,
         r: 1 + Math.random() * 2.8,
       });
     }
@@ -2542,6 +3391,7 @@ function startBrowserGame() {
             e.vy -= kick * ny;
           }
         }
+        if (restitution > 0) wallImpact(e, vn);
       }
     }
     return true;
@@ -2793,6 +3643,9 @@ function startBrowserGame() {
     return s;
   }
   function moveCar(c, input, dt, isBot) {
+    const xBefore = c.x;
+    const yBefore = c.y;
+    const boostBefore = c.boost;
     const difficultyScale = isBot
       ? { rookie: 0.78, pro: 0.9, elite: 1 }[difficulty]
       : 1;
@@ -2824,10 +3677,18 @@ function startBrowserGame() {
     // Tighter lateral grip reduces sloppy drift delay on quick direction changes.
     const side = (c.vx * sx + c.vy * sy) * Math.exp(-11 * dt);
     const boost = input.boost && c.boost > 1;
+    if (!input.boost || c.boost > 4) c.audioDepleted = false;
+    if (boost && !c.boosting && !c.audioDepleted)
+      audioManager.play("boost", pitchPan(c.x), isBot ? 0.65 : 0.9);
     c.boosting = boost;
     c.boost = clamp(c.boost + (boost ? -34 : 8) * dt, 0, 100);
+    if (boost && c.boost <= 1 && !c.audioDepleted) {
+      c.audioDepleted = true;
+      audioManager.play("empty", pitchPan(c.x), 0.72);
+    }
     // Snappier acceleration + 1.75x counter-braking when reversing direction.
     const braking = throttle * forward < -5;
+    c.audioBrake = braking;
     const accel = (braking ? 980 : 560) * difficultyScale;
     forward +=
       (throttle * accel + (boost ? 610 * difficultyScale : 0)) * dt;
@@ -2841,7 +3702,7 @@ function startBrowserGame() {
       forward = Math.min(620, Math.max(forward, 165) + 275 * difficultyScale);
       c.cool = 1.25;
       burst(c.x, c.y, carColorsByFormat[carFormat(matchMode)][c.slot], 12, 120);
-      if (!isBot) sfx("dash");
+      audioManager.play("dash", pitchPan(c.x), isBot ? 0.75 : 1);
     }
     c.dashHeld = input.dash;
     c.vx = fx * forward + sx * side;
@@ -2851,15 +3712,18 @@ function startBrowserGame() {
 
     if (!clampToCorner(c, CR, 0.45)) {
       if (c.x < L + CR || c.x > R - CR) {
+        wallImpact(c, Math.abs(c.vx));
         c.x = clamp(c.x, L + CR, R - CR);
         c.vx *= -0.45;
       }
       if (c.y < T + CR || c.y > B - CR) {
+        wallImpact(c, Math.abs(c.vy));
         c.y = clamp(c.y, T + CR, B - CR);
         c.vy *= -0.45;
       }
     }
-    const maxTrail = (GFX_PRESETS[graphics] || GFX_PRESETS.medium).maxTrail;
+    matchStats.movement(c.slot, boost ? boostBefore - c.boost : 0, c.x - xBefore, c.y - yBefore);
+    const maxTrail = GFX_PRESETS[graphics].maxTrail;
     if ((boost || speed > 340) && maxTrail > 0) {
       c.trail.push({ x: c.x - fx * 19, y: c.y - fy * 19, life: 0.25 });
       if (c.trail.length > maxTrail) c.trail.shift();
@@ -2873,7 +3737,7 @@ function startBrowserGame() {
         p.cd = 4;
         c.boost = Math.min(100, c.boost + 35);
         burst(p.x, p.y, "#49e4ff", 12, 90);
-        if (!isBot) sfx("pad");
+        audioManager.play("pad", pitchPan(c.x), isBot ? 0.7 : 0.9);
       }
     }
   }
@@ -2901,29 +3765,51 @@ function startBrowserGame() {
     const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
     if (vn < 0) {
       const j = (-(1 + restitution) * vn) / inv;
+      const vxBefore = b.vx;
+      const vyBefore = b.vy;
       a.vx -= j * nx * invA;
       a.vy -= j * ny * invA;
       b.vx += j * nx * invB;
       b.vy += j * ny * invB;
-      if (ballHit && j > 45) {
-        burst(b.x, b.y, "#eafaff", 9, 100);
-        shake = Math.min(5, j / 90);
-        sfx("hit");
+      if (ballHit) {
+        const saved = matchStats.impact(a, b, vxBefore, vyBefore, j);
+        if (-vn >= 20) audioManager.play(-vn >= 230 ? "shot" : "touch", pitchPan(b.x), -vn / 290);
+        if (j > 45) {
+          burst(b.x, b.y, "#eafaff", 9, 100);
+          shake = Math.min(5, j / 90);
+        }
+        if (-vn >= 230) {
+          noteImpact(a.slot, -vn);
+          audioManager.react(0.46);
+          if (!saved) matchCallout("What a shot!", 1);
+        }
+        if (saved) {
+          audioManager.play("save", pitchPan(b.x));
+          audioManager.react(0.75);
+          matchCallout("Incredible save!", 4, 1400, true);
+        }
+      } else if (-vn >= 35) {
+        audioManager.play("carHit", pitchPan((a.x + b.x) / 2), -vn / 270);
+        noteImpact(a.slot, -vn);
+        noteImpact(b.slot, -vn);
       }
     }
   }
   function ballWalls() {
     if (clampToCorner(ball, BR, 0.92, true)) return;
     if (ball.y < T + BR || ball.y > B - BR) {
+      wallImpact(ball, Math.abs(ball.vy));
       ball.y = clamp(ball.y, T + BR, B - BR);
       ball.vy *= -0.86;
     }
     const inMouth = ball.y > G1 + BR && ball.y < G2 - BR;
     if (ball.x < L + BR && !inMouth) {
+      wallImpact(ball, Math.abs(ball.vx), Math.min(Math.abs(ball.y - G1), Math.abs(ball.y - G2)) <= BR * 2);
       ball.x = L + BR;
       ball.vx = Math.abs(ball.vx) * 0.86;
     }
     if (ball.x > R - BR && !inMouth) {
+      wallImpact(ball, Math.abs(ball.vx), Math.min(Math.abs(ball.y - G1), Math.abs(ball.y - G2)) <= BR * 2);
       ball.x = R - BR;
       ball.vx = -Math.abs(ball.vx) * 0.86;
     }
@@ -2961,10 +3847,13 @@ function startBrowserGame() {
       if (countdown <= 0) {
         phase = "playing";
         announce("");
-        sfx("kick");
+        audioManager.play("go");
+        audioManager.say("Go!", 3);
       } else if (Math.ceil(countdown) !== old) {
-        announce(String(Math.ceil(countdown)));
-        sfx("kick");
+        const count = Math.ceil(countdown);
+        announce(String(count));
+        audioManager.play("count");
+        audioManager.say(count === 2 ? "Two!" : "One!", 3);
       }
       return;
     }
@@ -2977,7 +3866,11 @@ function startBrowserGame() {
       return;
     }
     if (phase !== "playing") return;
+    matchStats.tick(dt);
+    const previousTime = time;
     time = Math.max(0, time - dt);
+    if (previousTime > 30 && time <= 30) matchCallout("Thirty seconds remaining!", 2, 1650, true);
+    if (previousTime > 10 && time <= 10) matchCallout("Ten seconds remaining!", 4, 1650, true);
     for (let i = 0; i < pads.length; i++) {
       if (pads[i].cd > 0) pads[i].cd = Math.max(0, pads[i].cd - dt);
     }
@@ -3020,6 +3913,9 @@ function startBrowserGame() {
         overtime = true;
         time = 60;
         kickoff();
+        audioManager.play("overtime");
+        audioManager.react(0.55);
+        matchCallout("Overtime! Golden goal wins.", 5, 2300, true);
       }
     }
   }
@@ -3051,11 +3947,12 @@ function startBrowserGame() {
     ctx.stroke();
   }
   function drawField() {
-    if (!bgCanvas || bgCanvas.width !== W || bgCanvas.height !== H) {
-      buildBgCache();
+    const cacheKey = arenas.active + ":" + W + ":" + arenas.quality(graphics);
+    if (!bgCanvas || bgCacheKey !== cacheKey) {
+      buildBgCache(cacheKey);
     }
     ctx.drawImage(bgCanvas, 0, 0);
-    const useGlow = graphics === "high";
+    const useGlow = arenas.quality(graphics) === "high";
     for (let i = 0; i < pads.length; i++) {
       const p = pads[i];
       const active = p.cd <= 0;
@@ -3242,7 +4139,7 @@ function startBrowserGame() {
   }
 
   function drawCar(c, color, label, currentSlot) {
-    const useGlow = graphics === "high";
+    const useGlow = arenas.quality(graphics) === "high";
     const trs = c.trail;
     for (let i = 0; i < trs.length; i++) {
       const t = trs[i];
@@ -3317,6 +4214,7 @@ function startBrowserGame() {
       );
     }
     drawField();
+    arenas.drawEffects(ctx, ARENAS[carFormat(matchMode)], lastFrame, graphics, motionQuery.matches);
     const format = carFormat(matchMode);
     const colors = carColorsByFormat[format];
     const currentSlot = currentPlayerSlot(CAR_COLOR_PROFILES[format].slots);
@@ -3328,16 +4226,24 @@ function startBrowserGame() {
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
       ctx.globalAlpha = p.life < 0.5 ? p.life * 2 : 1;
-      circle(p.x, p.y, p.r, p.color);
+      if (p.shape === "cyber") {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+      } else if (p.shape === "space") {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.r * 2, p.y, p.r * 4, 1.2);
+        ctx.fillRect(p.x, p.y - p.r * 2, 1.2, p.r * 4);
+      } else {
+        circle(p.x, p.y, p.shape === "desert" ? p.r * 1.25 : p.r, p.color);
+      }
     }
     ctx.globalAlpha = 1;
     ctx.restore();
-    if (flash > 0) {
-      ctx.fillStyle =
-        goalTeam === "blue"
-          ? `rgba(73,228,255,${flash * 0.15})`
-          : `rgba(255,154,81,${flash * 0.15})`;
+    if (flash > 0 && !motionQuery.matches) {
+      ctx.globalAlpha = flash * 0.14;
+      ctx.fillStyle = arenas.theme.accent;
       ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = 1;
     }
   }
   const FIXED_DT = 1 / 120;
@@ -3367,11 +4273,22 @@ function startBrowserGame() {
     } else {
       accumulator = 0;
     }
+    const reduced = arenas.reduced;
+    arenas.sample(now, perf.frameMs, phase === "playing" && !document.hidden);
+    if (reduced !== arenas.reduced) invalidateCaches();
     draw();
+    if (now - lastSoundTick >= 48) {
+      lastSoundTick = now;
+      updateStadiumAudio(now);
+    }
     if (now - lastSync > 100) {
       hud();
-      sendState();
+      if (phase !== "over") sendState();
       lastSync = now;
+    }
+    if (liveStatsPanel.open && now - lastLiveStatsAt >= 500) {
+      lastLiveStatsAt = now;
+      renderLiveStats();
     }
     if (connDirty && now - lastConnDomAt >= 200) {
       lastConnDomAt = now;
@@ -3408,6 +4325,8 @@ function startBrowserGame() {
     document.body.classList.toggle("drawer-open", open);
     $("settingsBtn").setAttribute("aria-expanded", String(open));
     $("settingsBtn").classList.toggle("active", open);
+    if (!open) customizingAudio = false;
+    refreshAudioScene();
   }
   function isFullscreenActive() {
     return (
@@ -3454,16 +4373,6 @@ function startBrowserGame() {
     $("padSettingsBackdrop").hidden = !open;
     $("padSettingsBtn").setAttribute("aria-expanded", String(open));
     $("padSettingsBtn").classList.toggle("active", open);
-    if (open) {
-      if (remoteState?.mode && VALID_MODES.includes(remoteState.mode)) {
-        $("padMode").value = remoteState.mode;
-      }
-      syncDurationSelect(
-        $("padDuration"),
-        $("padMode").value,
-        remoteState?.duration,
-      );
-    }
   }
   function isPadFullscreenActive() {
     return (
@@ -3503,13 +4412,794 @@ function startBrowserGame() {
     }
     syncPadFullscreen();
   }
+  const HISTORY_KEY = "turbo-arena-match-history";
+  const motionQuery = matchMedia("(prefers-reduced-motion: reduce)");
+  const liveStatsPanel = $("liveStats");
+  const emptyCareer = () => ({
+    played: 0, wins: 0, losses: 0, draws: 0, goals: 0, assists: 0, saves: 0, mvp: 0,
+  });
+  let historyData = isPad ? null : readMatchHistory() || { matches: [], career: emptyCareer() };
+  let historyStorageFailed = false;
+  let celebrationTimer;
+  let scoreAnimation = 0;
+  let padResultId = null;
+
+  function element(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function resultIdentity(s) {
+    const label = playerId(s, carFormat(matchMode));
+    const bot = !matchHumanSlots.has(s);
+    return {
+      label,
+      name: cleanName(slotNames[s]) || (bot ? label + " Bot" : "Player " + label.slice(1)),
+      team: slotTeam(s),
+      color: carColorsByFormat[carFormat(matchMode)][s],
+      bot,
+    };
+  }
+
+  function teamName(team) {
+    return team === "blue" ? "Blue" : "Orange";
+  }
+
+  function resultOutcome(result, team) {
+    return !result.winner ? "Draw" : result.winner === team ? "Victory" : "Defeat";
+  }
+
+  function playerCard(player, options = {}) {
+    const { mvp = false, preview = false, compact = false } = options;
+    const card = element("article", mvp ? "result-player is-mvp" : "result-player");
+    card.dataset.team = player.team;
+    card.style.setProperty("--car-color", player.color);
+    if (preview) {
+      const car = element("canvas", "result-car");
+      car.width = 240;
+      car.height = 110;
+      car.setAttribute("aria-hidden", "true");
+      const target = car.getContext("2d");
+      if (target) {
+        target.translate(120, 55);
+        target.scale(3, 3);
+        drawCarBody(target, player.slot, player.color, graphics === "high");
+      }
+      card.append(car);
+    }
+    const label = element("div", "result-player-name");
+    label.append(
+      element("span", "result-player-id", player.label),
+      element("strong", "", player.name),
+    );
+    if (mvp) label.append(element("span", "result-crown", "♛ MVP"));
+    card.append(label);
+    if (compact && !mvp) return card;
+    const points = element("div", "result-points");
+    points.append(element("b", "", player.points), element("span", "", "Performance points"));
+    card.append(points);
+    return card;
+  }
+
+  function metrics(entries) {
+    const list = element("dl", "result-metrics");
+    for (const [label, value] of entries) {
+      const stat = element("div");
+      stat.append(element("dt", "", label), element("dd", "", value));
+      list.append(stat);
+    }
+    return list;
+  }
+
+  function statsTable(players, compact = false) {
+    const fields = compact
+      ? ["goals", "assists", "saves", "shots", "onTarget", "points"]
+      : ["goals", "assists", "shots", "onTarget", "accuracy", "saves", "touches",
+          "ownGoals", "boost", "distance", "points"];
+    const labels = {
+      goals: "Goals", assists: "Assists", shots: "Shots", onTarget: "On target",
+      accuracy: "Accuracy", saves: "Saves", touches: "Touches", ownGoals: "Own goals",
+      boost: "Boost used", distance: "Distance (u)", points: "Points",
+    };
+    const wrapper = element("div", "stats-scroll");
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute("role", "region");
+    wrapper.setAttribute("aria-label", "Player statistics");
+    const table = element("table", "stats-table");
+    const header = table.createTHead().insertRow();
+    for (const name of ["Player", ...fields.map((stat) => labels[stat])]) {
+      const th = element("th", "", name);
+      th.scope = "col";
+      header.append(th);
+    }
+    const body = table.createTBody();
+    for (const player of players) {
+      const row = body.insertRow();
+      row.dataset.team = player.team;
+      const name = element("th", "stats-player", player.name);
+      name.scope = "row";
+      name.style.setProperty("--car-color", player.color);
+      row.append(name);
+      for (const stat of fields) {
+        const value = player[stat];
+        const cell = row.insertCell();
+        cell.textContent = stat === "accuracy" || stat === "boost" ? value + "%" : value;
+        if (stat === "points") cell.className = "stats-points";
+      }
+    }
+    wrapper.append(table);
+    return wrapper;
+  }
+
+  function renderTeams(result, withPreviews) {
+    const teams = document.createDocumentFragment();
+    for (const team of ["blue", "orange"]) {
+      const players = result.players.filter((p) => p.team === team);
+      const section = element("section", "result-team");
+      section.dataset.team = team;
+      section.append(element("h3", "", teamName(team) + " Team"));
+      if (withPreviews) {
+        const lineup = element("div", "team-lineup");
+        lineup.append(...players.map((player) => playerCard(player, { preview: true, compact: true })));
+        section.append(lineup);
+      }
+      section.append(statsTable(players));
+      teams.append(section);
+    }
+    return teams;
+  }
+
+  function renderLiveStats() {
+    const panel = $("liveStatsTable");
+    // Keep keyboard focus and horizontal scroll while a reader is in the table.
+    if (panel.contains(document.activeElement)) return;
+    const players = finalResult?.players || matchStats?.snapshot(resultIdentity);
+    panel.replaceChildren(players
+      ? statsTable(players, true)
+      : element("p", "hint", "Player stats appear after kickoff."));
+  }
+
+  function readMatchHistory() {
+    try {
+      const stored = JSON.parse(localStorage.getItem(HISTORY_KEY));
+      if (Array.isArray(stored?.matches)) {
+        return {
+          matches: stored.matches.filter((result) => Array.isArray(result?.players)).slice(0, 20),
+          career: { ...emptyCareer(), ...stored.career },
+        };
+      }
+    } catch {}
+    return null;
+  }
+
+  function persistMatchHistory() {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(historyData));
+      historyStorageFailed = false;
+    } catch {
+      historyStorageFailed = true;
+    }
+  }
+
+  function saveMatchHistory(result, includeCareer) {
+    if (!historyStorageFailed) historyData = readMatchHistory() || historyData;
+    if (historyData.matches.some((match) => match.id === result.id)) return;
+    historyData.matches = [result, ...historyData.matches].slice(0, 20);
+    if (includeCareer) {
+      const own = result.players.find((p) => p.slot === "blue");
+      const career = historyData.career;
+      career.played++;
+      if (!result.winner) career.draws++;
+      else if (own.team === result.winner) career.wins++;
+      else career.losses++;
+      career.goals += own.goals;
+      career.assists += own.assists;
+      career.saves += own.saves;
+      career.mvp += Number(result.mvp === own.slot);
+    }
+    persistMatchHistory();
+  }
+
+  function renderHistory() {
+    if (!historyStorageFailed) historyData = readMatchHistory() || historyData;
+    const { career, matches } = historyData;
+    $("careerStats").replaceChildren(metrics([
+      ["Matches", career.played], ["Victories", career.wins], ["Defeats", career.losses],
+      ["Draws", career.draws], ["Goals", career.goals], ["Assists", career.assists],
+      ["Saves", career.saves], ["MVP awards", career.mvp],
+      ["Win rate", (career.played ? Math.round(career.wins / career.played * 100) : 0) + "%"],
+    ]));
+    const entries = matches.map((result) => {
+      const item = element("details", "history-match");
+      const summary = element("summary");
+      summary.append(
+        element("strong", "", result.blue + " – " + result.orange),
+        element("span", "", (result.arena ? arenaTheme(result.arena).name + " · " : "") + MATCH_MODE_NAMES[result.mode] + " · " + fmt(result.duration)),
+        element("time", "", new Date(result.date).toLocaleString()),
+      );
+      item.append(summary);
+      item.addEventListener("toggle", () => {
+        if (!item.open || item.children.length > 1) return;
+        const detail = element("div", "history-detail");
+        const mvp = result.players.find((p) => p.slot === result.mvp);
+        detail.append(
+          element("p", "hint", (result.winner ? teamName(result.winner) + " wins" : "Draw") +
+            (mvp ? " · MVP " + mvp.name : "")),
+          renderTeams(result, false),
+        );
+        item.append(detail);
+      });
+      return item;
+    });
+    $("historyMatches").replaceChildren(...(entries.length
+      ? entries : [element("p", "hint", "Completed matches appear here.")]));
+    $("clearHistory").disabled = matches.length === 0;
+  }
+
+  function setResultOutcome(id, outcome) {
+    const el = $(id);
+    el.textContent = outcome;
+    el.dataset.outcome = outcome.toLowerCase();
+  }
+
+  function renderRematchRequests() {
+    const names = finalResult?.players.filter((p) => rematchRequests.has(p.slot)).map((p) => p.name) ?? [];
+    setText("rematchRequests", names.length ? "Rematch requested by " + names.join(", ") + "." : "");
+  }
+
+  function stopCelebration() {
+    clearTimeout(celebrationTimer);
+    cancelAnimationFrame(scoreAnimation);
+    audioManager.reaction = 0;
+  }
+
+  function finishCelebration() {
+    stopCelebration();
+    if (!finalResult) return;
+    setText("resultsBlue", String(finalResult.blue));
+    setText("resultsOrange", String(finalResult.orange));
+    $("victoryStage").hidden = true;
+    refreshAudioScene();
+    $("resultsReport").hidden = false;
+    $("resultRematch").focus({ preventScroll: true });
+  }
+
+  function showResults(result) {
+    const dialog = $("resultsDialog");
+    const winner = result.winner;
+    const mvp = result.players.find((p) => p.slot === result.mvp);
+    const totals = (key) => result.players.reduce((total, p) => total + p[key], 0);
+    const celebrate = !!winner && !motionQuery.matches;
+    clearInput();
+    setSettingsOpen(false);
+    if ($("historyDialog").open) $("historyDialog").close();
+    dialog.dataset.team = winner || "neutral";
+    applyArenaAccent(dialog, result.arena);
+    dialog.dataset.quality = graphics;
+    setResultOutcome("resultsOutcome", resultOutcome(result, "blue"));
+    setText("resultsTitle", winner ? teamName(winner) + " Wins" : "Match Draw");
+    setText("resultsMeta", arenaTheme(result.arena).name + " · " + MATCH_MODE_NAMES[result.mode] + " · " + fmt(result.duration) +
+      (result.overtime ? " · Overtime" : ""));
+    const mvpPanel = $("resultsMvp");
+    mvpPanel.replaceChildren(mvp
+      ? playerCard(mvp, { mvp: true, preview: true })
+      : element("p", "hint", "No MVP awarded. An eligible player needs positive performance points."));
+    $("resultsSummary").textContent =
+      totals("onTarget") + " shots on target · " + totals("saves") + " saves · " +
+      totals("assists") + " assists · " + totals("touches") + " valid touches";
+    $("resultsTeams").replaceChildren(renderTeams(result, true));
+    $("resultsAwardsSection").hidden = !result.awards.length;
+    $("resultsAwards").replaceChildren(...result.awards.map((award) => {
+      const names = result.players.filter((player) => award.slots.includes(player.slot)).map((p) => p.name);
+      const item = element("li");
+      item.append(element("b", "", award.name), element("span", "", names.join(", ")));
+      return item;
+    }));
+    renderRematchRequests();
+    $("victoryStage").hidden = !celebrate;
+    $("resultsReport").hidden = celebrate;
+    $("victoryStage").classList.toggle("celebrating", celebrate);
+    $("victoryMvp").textContent = mvp ? "♛ MVP · " + mvp.name + " · " + mvp.points + " points" : "";
+    $("victoryCars").replaceChildren(...(winner ? result.players.filter((p) => p.team === winner)
+      .map((p) => playerCard(p, { preview: true, compact: true, mvp: p.slot === result.mvp })) : []));
+    const count = !celebrate ? 0 : graphics === "low" ? 8 : graphics === "high" ? 42 : 24;
+    $("victoryConfetti").replaceChildren(...Array.from({ length: count }, (_, i) => {
+      const confetti = element("i");
+      confetti.style.setProperty("--x", Math.random() * 100 + "%");
+      confetti.style.setProperty("--drift", (Math.random() - 0.5) * 16 + "rem");
+      confetti.style.setProperty("--delay", Math.random() * 0.9 + "s");
+      confetti.dataset.shade = i % 3;
+      return confetti;
+    }));
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    refreshAudioScene();
+    audioManager.play("end");
+    audioManager.say(winner ? (teamName(winner) + " team wins!") : "Match complete!", 7);
+    if (mvp) audioManager.say("Most valuable player, " + mvp.name + "!", 7);
+    if (!celebrate) {
+      finishCelebration();
+      return;
+    }
+    const start = performance.now();
+    const spotlightPoints = $("victoryCars").querySelector(".is-mvp .result-points b");
+    function animateScore(now) {
+      const progress = Math.min(1, (now - start) / 700);
+      setText("resultsBlue", String(Math.round(result.blue * progress)));
+      setText("resultsOrange", String(Math.round(result.orange * progress)));
+      if (spotlightPoints) spotlightPoints.textContent = Math.round(mvp.points * progress);
+      if (progress < 1) scoreAnimation = requestAnimationFrame(animateScore);
+    }
+    animateScore(start);
+    audioManager.react(1);
+    $("skipCelebration").focus({ preventScroll: true });
+    celebrationTimer = setTimeout(finishCelebration, 4000);
+  }
+
+  function hideResults() {
+    stopCelebration();
+    $("victoryStage").classList.remove("celebrating");
+    if ($("resultsDialog").open) $("resultsDialog").close();
+  }
+
+  async function returnToMenu(openSettings) {
+    hideResults();
+    finalResult = matchStats = null;
+    resetCallout();
+    audioManager.cancelSpeech();
+    rematchRequests.clear();
+    phase = "ready";
+    priorPhase = "playing";
+    overtime = false;
+    blue = orange = 0;
+    time = syncDurationSelect($("duration"), matchMode);
+    if (arenas.selected !== "random") arenas.active = arenas.selected;
+    updateArenaLabel();
+    refreshAudioScene();
+    announce("");
+    clearInput();
+    lockSetup(false);
+    $("pause").disabled = true;
+    $("pause").textContent = "Pause";
+    resetPitch();
+    overlay(
+      "TURBO-ARENA", "TURBO-ARENA",
+      "Hit the ball with your car. Boost past your rival. Score in the orange goal.",
+      "Kick off →", true,
+    );
+    hud();
+    sendState(true);
+    if (isFullscreenActive()) await toggleFullscreen();
+    if (openSettings) {
+      setSettingsOpen(true);
+      $("mode").scrollIntoView({ block: "center" });
+      $("mode").focus({ preventScroll: true });
+    } else {
+      $("start").focus({ preventScroll: true });
+    }
+  }
+
+  function syncPadResults(online) {
+    const result = remoteState?.phase === "over" ? remoteState.result : null;
+    const dialog = $("padResultsDialog");
+    $("remoteViewResults").hidden = !result;
+    if (!result) {
+      padResultId = null;
+      if (dialog.open) dialog.close();
+      return;
+    }
+    const player = result.players.find((p) => p.slot === slot);
+    if (result.id !== padResultId && online) {
+      padResultId = result.id;
+      setResultOutcome("padResultOutcome", player ? resultOutcome(result, player.team) :
+        result.winner ? teamName(result.winner) + " wins" : "Draw");
+      applyArenaAccent(dialog, result.arena);
+      setText("padResultScore", arenaTheme(result.arena).name + " · Blue " + result.blue + " – " + result.orange +
+        " Orange · " + MATCH_MODE_NAMES[result.mode]);
+      const personal = $("padResultPlayer");
+      if (player) {
+        const card = playerCard(player, { mvp: result.mvp === slot, preview: true });
+        card.append(metrics([["Goals", player.goals], ["Assists", player.assists], ["Saves", player.saves]]));
+        personal.replaceChildren(card);
+      } else {
+        personal.replaceChildren(element("p", "hint", "Your controller slot was a spectator in this match."));
+      }
+      clearInput();
+      if (editingLayout) setLayoutEditMode(false);
+      setPadSettingsOpen(false);
+      if (!dialog.open) dialog.showModal();
+    }
+    const requested = remoteState.rematchSlots?.includes(slot);
+    const request = $("requestRematch");
+    request.hidden = !player;
+    request.disabled = !online || !!requested;
+    setText("padResultStatus", !online ? "Connection lost. Reconnect to request a rematch."
+      : requested ? "Rematch requested. Waiting for the host." : "");
+  }
+
+  function setupPadResults() {
+    $("remoteViewResults").onclick = () => $("padResultsDialog").showModal();
+    $("closePadResults").onclick = () => $("padResultsDialog").close();
+    $("requestRematch").onclick = () => {
+      const result = remoteState?.result;
+      if (result && result.id === padResultId && result.players.some((p) => p.slot === slot)) {
+        post("action", { action: "rematch-request", resultId: result.id });
+      }
+    };
+  }
+
+  function setupHostResults() {
+    const openHistory = () => {
+      renderHistory();
+      $("historyDialog").showModal();
+    };
+    $("historyDialog").addEventListener("close", () => {
+      $("historyMatches").replaceChildren();
+    });
+    $("settingsHistory").onclick = $("resultHistory").onclick = openHistory;
+    $("closeHistory").onclick = () => $("historyDialog").close();
+    $("clearHistory").onclick = () => {
+      if (!confirm("Clear saved matches and career statistics on this device?")) return;
+      historyData = { matches: [], career: emptyCareer() };
+      persistMatchHistory();
+      renderHistory();
+    };
+    $("resultsDialog").addEventListener("cancel", (event) => {
+      event.preventDefault();
+      if (!$("victoryStage").hidden) finishCelebration();
+    });
+    $("skipCelebration").onclick = finishCelebration;
+    $("resultRematch").onclick = startMatch;
+    $("resultSettings").onclick = () => returnToMenu(true);
+    $("resultMenu").onclick = () => returnToMenu(false);
+    liveStatsPanel.ontoggle = () => {
+      if (liveStatsPanel.open) renderLiveStats();
+    };
+  }
+
+  let customizingAudio = false;
+  let arenaDraft = null;
+  let arenaPreviewAudio = false;
+  let padArenaSeen = null;
+  let padFeedbackState = null;
+  const audioInputs = new Map();
+
+  function syncAudioControls() {
+    for (const [key, { input, output }] of audioInputs) {
+      const value = audioManager.prefs[key];
+      if (input.type === "checkbox") input.checked = value;
+      else {
+        input.value = value;
+        output.textContent = value + "%";
+      }
+    }
+    if (!isPad) {
+      const muted = audioManager.prefs.muted;
+      setText("sound", muted ? "Sound: muted" : "Sound: on");
+      $("sound").setAttribute("aria-pressed", String(!muted));
+    }
+  }
+
+  function setupAudioSettings() {
+    const panel = $(isPad ? "padAudioSettings" : "hostAudioSettings");
+    const levels = isPad ? ["master", "ui"] : Object.keys(AUDIO_LEVELS);
+    for (const key of levels) {
+      const label = element("label", "audio-level");
+      const title = element("span", "audio-label", AUDIO_LEVELS[key][0]);
+      const input = element("input");
+      const output = element("output");
+      input.type = "range";
+      input.min = 0;
+      input.max = 100;
+      input.step = 1;
+      input.setAttribute("aria-label", AUDIO_LEVELS[key][0]);
+      output.htmlFor = input.id = panel.id + "-" + key;
+      input.oninput = () => {
+        output.textContent = input.value + "%";
+        audioManager.prefs[key] = Number(input.value);
+        audioManager.applyPreferences();
+      };
+      input.onchange = () => {
+        audioManager.setPreferences({ [key]: Number(input.value) });
+        audioManager.unlock().then(() => audioManager.play("ui"));
+      };
+      label.append(title, output, input);
+      panel.append(label);
+      audioInputs.set(key, { input, output });
+    }
+    const switches = isPad
+      ? [["muted", "Mute this controller"], ["feedback", "Button feedback sounds"], ["vibration", "Vibration feedback"]]
+      : [["muted", "Master mute"], ["speech", "English announcer"], ["spatial", "Stereo positioning"], ["musicEnabled", "Dynamic music"]];
+    for (const [key, text] of switches) {
+      const label = element("label", "audio-switch");
+      const input = element("input");
+      input.type = "checkbox";
+      if (key === "vibration" && typeof navigator.vibrate !== "function") {
+        input.disabled = true;
+        label.title = "Vibration is unavailable in this browser.";
+      }
+      if (key === "speech" && (!window.speechSynthesis || !window.SpeechSynthesisUtterance)) {
+        input.disabled = true;
+        label.title = "Speech synthesis is unavailable in this browser.";
+      }
+      input.onchange = () => {
+        audioManager.setPreferences({ [key]: input.checked });
+        if (key !== "vibration") audioManager.unlock().then(() => audioManager.play("ui"));
+        else if (input.checked) vibratePad(24);
+        syncAudioControls();
+      };
+      label.append(input, document.createTextNode(text));
+      panel.append(label);
+      audioInputs.set(key, { input });
+    }
+    const reset = element("button", "audio-reset", "Reset Audio Settings");
+    reset.type = "button";
+    reset.onclick = () => {
+      audioManager.setPreferences(audioManager.defaults());
+      syncAudioControls();
+      audioManager.unlock().then(() => audioManager.play("ui"));
+    };
+    panel.append(reset);
+    syncAudioControls();
+
+    if (!isPad) {
+      const customize = () => {
+        customizingAudio = true;
+        refreshAudioScene();
+      };
+      $("gameCarCustomization").addEventListener("focusin", customize);
+      $("gameCarCustomization").addEventListener("pointerdown", customize);
+      $("settingsDrawer").addEventListener("focusin", (event) => {
+        if ($("gameCarCustomization").contains(event.target)) return;
+        customizingAudio = false;
+        refreshAudioScene();
+      });
+    }
+    const unlock = (event) => {
+      if (!event.isTrusted || event.repeat) return;
+      if (audioManager.context?.state === "running") return;
+      audioManager.unlock();
+    };
+    document.addEventListener("pointerdown", unlock, { passive: true });
+    document.addEventListener("pointerup", unlock, { passive: true });
+    document.addEventListener("keydown", unlock);
+    document.addEventListener("click", (event) => {
+      if (audioManager.audible && event.target.closest?.('button:not(:disabled):not([data-control])'))
+        audioManager.play("ui");
+    });
+  }
+
+  function applyArenaAccent(element, id) {
+    const theme = arenaTheme(id);
+    element.dataset.arena = theme.id;
+    element.style.setProperty("--arena-accent", theme.accent);
+    element.style.setProperty("--arena-light", theme.light);
+    element.style.setProperty("--arena-sky", theme.sky[1]);
+  }
+
+  function updateArenaLabel() {
+    const selected = arenas.selected === "random" ? "Random Arena" : arenaTheme(arenas.selected).name;
+    setText("arenaPreference", selected);
+    setText("activeArenaName", phase === "ready" && arenas.selected === "random" ? "Random at kickoff" : arenas.theme.name);
+    applyArenaAccent($("activeArenaName"), arenas.active);
+  }
+
+  function draftTheme() {
+    return arenaTheme(arenaDraft === "random" ? arenas.active : arenaDraft);
+  }
+
+  function refreshAudioScene() {
+    if (isPad) return;
+    let scene = "menu";
+    let theme = arenas.theme;
+    if ($("arenaDialog").open && arenaPreviewAudio) {
+      scene = "selection";
+      theme = draftTheme();
+    } else if ($("resultsDialog").open) {
+      scene = $("victoryStage").hidden ? "results" : finalResult?.winner === "blue" ? "victory" : "defeat";
+    } else if (["playing", "goal", "countdown"].includes(phase)) {
+      scene = overtime ? "overtime" : time <= 30 ? "final" : "match";
+    } else if (customizingAudio && phase === "ready") {
+      scene = "customization";
+    }
+    audioManager.setScene(scene, theme);
+  }
+
+  function updateStadiumAudio(now) {
+    refreshAudioScene();
+    const inPlay = phase === "playing";
+    const field = inPlay || phase === "countdown" || phase === "goal";
+    const stadium = field || ($("resultsDialog").open && !$("victoryStage").hidden) ||
+      ($("arenaDialog").open && arenaPreviewAudio);
+    const towardGoal = (ball.x - CX) * ball.vx > 0 && Math.abs(ball.vx) > 145 &&
+      Math.abs(ball.y - CY) < (G2 - G1) * 0.8;
+    const attack = inPlay && towardGoal ? Math.min(0.7, Math.abs(ball.x - CX) / (R - CX)) : 0;
+    const tension = inPlay ? Math.min(1, attack + (time <= 10 ? 0.55 : time <= 30 ? 0.20 : 0)) : 0;
+    audioManager.update(now, cars, inPlay || phase === "countdown", stadium, tension, pitchPan);
+  }
+
+  function vibratePad(pattern) {
+    if (!isPad || !audioManager.prefs.vibration || document.hidden || typeof navigator.vibrate !== "function") return;
+    try { navigator.vibrate(pattern); } catch {}
+  }
+
+  function padButtonFeedback(control) {
+    if (audioManager.prefs.feedback && !audioManager.prefs.muted) {
+      if (audioManager.audible) audioManager.play("ui");
+      else audioManager.unlock().then(() => audioManager.play("ui"));
+    }
+    if (control === "boost") vibratePad(26);
+  }
+
+  function syncPadArena(online) {
+    const label = $("padArenaName");
+    const current = online && remoteState?.arena;
+    if (label.hidden === !!current) label.hidden = !current;
+    if (!current) {
+      padFeedbackState = null;
+      return;
+    }
+    const pendingRandom = remoteState.phase === "ready" && remoteState.arenaChoice === "random";
+    const labelKey = pendingRandom ? "random:" + current : current;
+    if (padArenaSeen !== labelKey) {
+      padArenaSeen = labelKey;
+      const theme = arenaTheme(current);
+      setText("padArenaName", pendingRandom ? "Random arena at kickoff" : theme.name);
+      applyArenaAccent(label, theme.id);
+    }
+    const { sequence, blue, orange, impacts } = remoteState;
+    const hit = impacts?.[slot] ?? 0;
+    if (padFeedbackState?.sequence === sequence) {
+      if (blue > padFeedbackState.blue || orange > padFeedbackState.orange) vibratePad([45, 35, 65]);
+      else if (hit > padFeedbackState.hit && remoteState.phase === "playing") vibratePad(23);
+    }
+    padFeedbackState = { sequence, blue, orange, hit };
+  }
+
+  function setupArenaSelection() {
+    const dialog = $("arenaDialog");
+    const cards = new Map();
+
+    function renderDraft() {
+      for (const [id, card] of cards) {
+        const active = id === arenaDraft;
+        card.setAttribute("aria-pressed", String(active));
+        card.querySelector(".arena-card-status").textContent = active ? "Selected" : "Select";
+      }
+      $("arenaRandom").setAttribute("aria-pressed", String(arenaDraft === "random"));
+      setText("arenaSelectionStatus", arenaDraft === "random"
+        ? "A different arena is drawn at each new kickoff."
+        : draftTheme().name + " selected.");
+      if (!$("arenaPreviewSection").hidden) {
+        arenas.preview($("arenaPreview"), ARENAS[carFormat(matchMode)], draftTheme().id);
+        setText("arenaPreviewName", arenaDraft === "random" ? draftTheme().name + " · example arena" : draftTheme().name);
+      }
+      refreshAudioScene();
+    }
+
+    for (const theme of Object.values(ARENA_THEMES)) {
+      const card = element("button", "arena-card");
+      card.type = "button";
+      applyArenaAccent(card, theme.id);
+      const preview = element("canvas");
+      preview.width = 300;
+      preview.height = 168;
+      preview.setAttribute("aria-hidden", "true");
+      const title = element("strong", "", theme.name);
+      const details = element("span", "arena-card-description", theme.description);
+      const badge = element("span", "arena-card-status", "Select");
+      const palette = element("span", "arena-card-palette");
+      palette.setAttribute("aria-hidden", "true");
+      for (const color of [theme.accent, theme.light]) {
+        const chip = element("i");
+        chip.style.background = color;
+        palette.append(chip);
+      }
+      const footer = element("span", "arena-card-footer");
+      footer.append(palette, badge);
+      card.append(preview, title, details, footer);
+      card.onclick = () => {
+        arenaDraft = theme.id;
+        renderDraft();
+      };
+      cards.set(theme.id, card);
+      $("arenaCards").append(card);
+    }
+
+    function openArena() {
+      if (!["ready", "over"].includes(phase) || dialog.open) return;
+      arenaDraft = arenas.selected;
+      arenaPreviewAudio = false;
+      $("arenaPreviewAudio").setAttribute("aria-pressed", "false");
+      $("arenaPreviewAudio").textContent = "Preview Audio";
+      $("arenaPreviewSection").hidden = true;
+      $("arenaShowPreview").setAttribute("aria-expanded", "false");
+      $("arenaBack").textContent = phase === "over" ? "Back to Results" : "Back to Settings";
+      for (const [id, card] of cards) {
+        if (card.dataset.format === carFormat(matchMode)) continue;
+        arenas.preview(card.querySelector("canvas"), ARENAS[carFormat(matchMode)], id);
+        card.dataset.format = carFormat(matchMode);
+      }
+      dialog.showModal();
+      renderDraft();
+    }
+
+    function closeArena() {
+      arenaPreviewAudio = false;
+      dialog.close();
+      refreshAudioScene();
+    }
+
+    $("chooseArena").onclick = $("resultArena").onclick = openArena;
+    $("arenaBack").onclick = closeArena;
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      closeArena();
+    });
+    $("arenaRandom").onclick = () => {
+      arenaDraft = "random";
+      renderDraft();
+    };
+    $("arenaShowPreview").onclick = () => {
+      const preview = $("arenaPreviewSection");
+      preview.hidden = !preview.hidden;
+      $("arenaShowPreview").setAttribute("aria-expanded", String(!preview.hidden));
+      renderDraft();
+    };
+    $("arenaPreviewAudio").onclick = async () => {
+      if (arenaPreviewAudio) {
+        arenaPreviewAudio = false;
+        $("arenaPreviewAudio").setAttribute("aria-pressed", "false");
+        $("arenaPreviewAudio").textContent = "Preview Audio";
+        refreshAudioScene();
+        return;
+      }
+      if (audioManager.prefs.muted || !audioManager.prefs.master) {
+        setText("arenaSelectionStatus", "Unmute audio to hear the preview.");
+        return;
+      }
+      if (!await audioManager.unlock() || !dialog.open) {
+        if (dialog.open) setText("arenaSelectionStatus", "Audio is unavailable in this browser.");
+        return;
+      }
+      arenaPreviewAudio = true;
+      $("arenaPreviewAudio").setAttribute("aria-pressed", "true");
+      $("arenaPreviewAudio").textContent = "Stop Preview Audio";
+      refreshAudioScene();
+      audioManager.play("go", 0, 0.55);
+      audioManager.react(0.2);
+      setText("arenaSelectionStatus", "Previewing " + draftTheme().name + " audio.");
+    };
+    $("arenaConfirm").onclick = () => {
+      if (!["ready", "over"].includes(phase)) return;
+      arenas.select(arenaDraft, phase === "ready");
+      updateArenaLabel();
+      invalidateCaches();
+      closeArena();
+      sendState(true);
+    };
+    const adaptive = $("adaptiveArena");
+    adaptive.checked = arenas.adaptive;
+    adaptive.onchange = () => {
+      arenas.adaptive = adaptive.checked;
+      arenas.reduced = false;
+      arenas.slowSamples = arenas.fastSamples = 0;
+      try { localStorage.setItem("turbo-arena-adaptive", adaptive.checked ? "on" : "off"); } catch {}
+      invalidateCaches();
+    };
+    refreshAudioScene();
+    updateArenaLabel();
+  }
+
+  setupAudioSettings();
   setupCarEditor();
   if (isPad) {
     $("controller").hidden = false;
     if (phoneTicket) setupThumbstick();
     updatePadHeader();
     $("padTeam").style.color = slotColor(slot);
-    syncDurationSelect($("padDuration"), "bot", 90);
     syncPadPrefInputs();
     applyPadLayout();
     setupLayoutDrag(
@@ -3560,50 +5250,13 @@ function startBrowserGame() {
       applyPadLayout();
       savePadPrefs();
     };
-    $("padMode").onchange = () => {
-      const nextMode = $("padMode").value;
-      const nextDur = syncDurationSelect(
-        $("padDuration"),
-        nextMode,
-        $("padDuration").value,
-      );
-      post("action", { action: "settings", mode: nextMode, duration: nextDur });
-    };
-    $("padDifficulty").onchange = () => {
-      post("action", {
-        action: "settings",
-        difficulty: $("padDifficulty").value,
-      });
-    };
-    $("padDuration").onchange = () => {
-      const nextDur = sanitizeDuration(
-        $("padMode").value,
-        $("padDuration").value,
-      );
-      $("padDuration").value = String(nextDur);
-      post("action", {
-        action: "settings",
-        mode: $("padMode").value,
-        duration: nextDur,
-      });
-    };
-    $("padGraphics").onchange = () => {
-      post("action", { action: "settings", graphics: $("padGraphics").value });
-    };
-    $("padSoundToggle").onclick = () => {
-      const next = !(remoteState?.sound);
-      post("action", { action: "settings", sound: next });
-    };
-    $("padPerfToggle").onclick = () => {
-      const next = !(remoteState?.perfHud);
-      post("action", { action: "settings", perfHud: next });
-    };
     document.querySelectorAll("[data-control]").forEach((b) => {
       b.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         b.setPointerCapture(e.pointerId);
         pointers.set(e.pointerId, b.dataset.control);
         inputChanged();
+        padButtonFeedback(b.dataset.control);
       });
       const release = (e) => {
         pointers.delete(e.pointerId);
@@ -3612,8 +5265,7 @@ function startBrowserGame() {
       for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
         b.addEventListener(type, release);
     });
-    $("remoteStart").onclick = () => post("action", { action: "start" });
-    $("remotePause").onclick = () => post("action", { action: "pause" });
+    setupPadResults();
   } else {
     $("game").hidden = false;
     $("settingsBtn").hidden = false;
@@ -3660,17 +5312,9 @@ function startBrowserGame() {
       }
     };
     $("sound").onclick = async () => {
-      try {
-        if (!audio)
-          audio = new (window.AudioContext || window.webkitAudioContext)();
-        if (audio.state === "suspended") await audio.resume();
-        sound = !sound;
-        $("sound").textContent = "Sound: " + (sound ? "on" : "off");
-        $("sound").setAttribute("aria-pressed", String(sound));
-        if (sound) sfx("kick");
-      } catch {
-        $("sound").textContent = "Sound unavailable";
-      }
+      audioManager.setPreferences({ muted: !audioManager.prefs.muted });
+      syncAudioControls();
+      if (!audioManager.prefs.muted && await audioManager.unlock()) audioManager.play("ui");
     };
     $("duration").onchange = () => {
       if (phase === "ready") {
@@ -3700,6 +5344,8 @@ function startBrowserGame() {
       }
     };
     $("perfToggle").onclick = togglePerfHud;
+    setupHostResults();
+    setupArenaSelection();
     requestAnimationFrame(frame);
   }
   let syncQrLayout = null;
@@ -3989,43 +5635,15 @@ function startLanHost() {
       return;
     }
     const from = { id, role: "controller", slot: role };
-    const validModes = ["bot", "local", "bot2v2", "local2v2"];
-    const validDurations = [60, 90, 180, 300, 600, 900];
-    if (
-      message.type === "action" &&
-      ["start", "pause"].includes(message.action)
-    ) {
-      deliver("game", { ...from, type: "action", action: message.action });
+    if (message.type === "action" && message.action === "rematch-request") {
+      const resultId = readRematchId(message);
+      if (resultId) deliver("game", { ...from, type: "action", action: "rematch-request", resultId });
     } else if (message.type === "action" && message.action === "car-color") {
       const edit = readCarColorEdit(message);
       if (edit) deliver("game", { ...from, type: "action", action: "car-color", ...edit });
-    } else if (message.type === "action" && message.action === "settings") {
-      const fields = {};
-      if (validModes.includes(message.mode)) fields.mode = message.mode;
-      if (["rookie", "pro", "elite"].includes(message.difficulty))
-        fields.difficulty = message.difficulty;
-      if (["low", "medium", "high"].includes(message.graphics))
-        fields.graphics = message.graphics;
-      if (typeof message.sound === "boolean") fields.sound = message.sound;
-      if (typeof message.perfHud === "boolean")
-        fields.perfHud = message.perfHud;
-      if (typeof message.name === "string") {
-        fields.name = message.name
-          .replace(/[\u0000-\u001f\u007f]/g, "")
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 14);
-      }
-      const d = Number(message.duration);
-      if (validDurations.includes(d)) fields.duration = d;
-      if (Object.keys(fields).length) {
-        deliver("game", {
-          ...from,
-          type: "action",
-          action: "settings",
-          ...fields,
-        });
-      }
+    } else if (message.type === "action" && message.action === "settings" &&
+               typeof message.name === "string") {
+      deliver("game", { ...from, type: "action", action: "settings", name: message.name.slice(0, 80) });
     } else if (message.type === "input" && message.input) {
       const input = {};
       for (const k of ["up", "down", "left", "right", "boost", "dash"])
