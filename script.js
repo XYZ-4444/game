@@ -34,15 +34,12 @@ function startBrowserGame() {
     orange: "ORANGE P1",
     orange2: "ORANGE P2",
   };
-<<<<<<< HEAD
-  const SLOT_SHORT = { blue: "B1", blue2: "B2", orange: "O1", orange2: "O2" };
   const SLOT_COLOR = {
     blue: "#49e4ff",
     blue2: "#5c7cff",
     orange: "#ff9a51",
     orange2: "#ff4f33",
   };
-=======
   const PLAYER_ID = { blue: "P1", blue2: "P2", orange: "P3", orange2: "P4" };
   const TEAM_COLOR = { blue: "#49e4ff", orange: "#ff9a51" };
   const CAR_COLOR_KEY = "turbo-arena-car-colors";
@@ -70,9 +67,9 @@ function startBrowserGame() {
     ["Navy", "#213567"],
     ["Copper", "#AD5839"],
   ];
->>>>>>> 4617f6a (Chaged car color)
   const slotTeam = (s) => (s.startsWith("orange") ? "orange" : "blue");
   const slotColor = (s) => SLOT_COLOR[s] || "#49e4ff";
+  const carPaint = (s, two) => two ? carColors[s] : slotColor(s);
   const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
   const isLocalMode = (m) => m === "local" || m === "local2v2";
   const VALID_MODES = ["bot", "local", "bot2v2", "local2v2"];
@@ -2787,7 +2784,7 @@ function startBrowserGame() {
     if ((input.dashTap || (input.dash && !c.dashHeld)) && c.cool <= 0) {
       forward = Math.min(620, Math.max(forward, 165) + 275 * difficultyScale);
       c.cool = 1.25;
-      burst(c.x, c.y, slotColor(c.slot), 12, 120);
+      burst(c.x, c.y, carPaint(c.slot, is2v2Mode(matchMode)), 12, 120);
       if (!isBot) sfx("dash");
     }
     c.dashHeld = input.dash;
@@ -2970,17 +2967,17 @@ function startBrowserGame() {
       }
     }
   }
-  function circle(x, y, r, fill, stroke, line = 1) {
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, TAU);
+  function circle(x, y, r, fill, stroke, line = 1, target = ctx) {
+    target.beginPath();
+    target.arc(x, y, r, 0, TAU);
     if (fill) {
-      ctx.fillStyle = fill;
-      ctx.fill();
+      target.fillStyle = fill;
+      target.fill();
     }
     if (stroke) {
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = line;
-      ctx.stroke();
+      target.strokeStyle = stroke;
+      target.lineWidth = line;
+      target.stroke();
     }
   }
   function rect(x, y, w, h, r, fill, target = ctx) {
@@ -3024,41 +3021,112 @@ function startBrowserGame() {
       }
     }
   }
-<<<<<<< HEAD
-  function drawCar(c) {
-    const color = slotColor(c.slot);
-=======
-  function drawCarBody(target, carSlot, color, outlined, glow) {
-    target.fillStyle = "#02050b";
-    target.fillRect(-17, -17, 11, 7);
-    target.fillRect(7, -17, 11, 7);
-    target.fillRect(-17, 10, 11, 7);
-    target.fillRect(7, 10, 11, 7);
+  function paintCarBody(target, color, outlined, glow) {
     if (glow) {
       target.shadowColor = color;
       target.shadowBlur = 12;
     }
-    rect(-22, -12, 44, 24, 6, color, target);
+    target.fillStyle = color;
+    target.fill();
     if (glow) target.shadowBlur = 0;
     if (outlined) {
-      target.strokeStyle = "#050b13";
-      target.lineWidth = 3;
-      target.stroke();
-      target.beginPath();
-      target.roundRect(-24, -14, 48, 28, 8);
+      target.lineJoin = "round";
       target.strokeStyle = color;
-      target.lineWidth = 1.5;
+      target.lineWidth = 4;
+      target.stroke();
+      target.strokeStyle = "#050b13";
+      target.lineWidth = 2;
       target.stroke();
     }
-    rect(-7, -9, 14, 18, 4, "#112538", target);
-    if (carSlot.endsWith("2")) {
-      rect(8, -2, 12, 4, 2, "#ffffffb8", target);
+  }
+
+  function drawCarBody(target, carSlot, color, outlined, glow) {
+    target.fillStyle = "#02050b";
+    if (carSlot === "blue2") {
+      // B2: Pointed open-wheel Formula / Interceptor wedge.
+      target.fillRect(-19, -18, 12, 7);
+      target.fillRect(6, -16, 10, 6);
+      target.fillRect(-19, 11, 12, 7);
+      target.fillRect(6, 10, 10, 6);
+      target.beginPath();
+      target.moveTo(-22, -10);
+      target.lineTo(4, -12);
+      target.lineTo(24, -3);
+      target.lineTo(24, 3);
+      target.lineTo(4, 12);
+      target.lineTo(-22, 10);
+      target.closePath();
+      paintCarBody(target, color, outlined, glow);
+      // Front wing + rear spoiler + center pod + racing stripe.
+      rect(18, -12, 3.5, 24, 1.5, "#dce7ff", target);
+      rect(-22, -13, 5, 26, 1.5, "#1d2f66", target);
+      rect(-8, -6, 14, 12, 4, "#0f1e38", target);
+      rect(7, -1.8, 12, 3.6, 1.5, "#eef4ff", target);
+      rect(19, -8, 3, 4, 1, "#f4ffff", target);
+      rect(19, 4, 3, 4, 1, "#f4ffff", target);
+      rect(-22, -9, 3, 4.5, 1, "#fb4566", target);
+      rect(-22, 4.5, 3, 4.5, 1, "#fb4566", target);
+    } else if (carSlot === "orange") {
+      // O1: Wide beveled Muscle Brawler.
+      target.fillRect(-18, -18, 12, 7);
+      target.fillRect(6, -18, 12, 7);
+      target.fillRect(-18, 11, 12, 7);
+      target.fillRect(6, 11, 12, 7);
+      target.beginPath();
+      target.moveTo(-22, -13);
+      target.lineTo(13, -13);
+      target.lineTo(21, -8);
+      target.lineTo(21, 8);
+      target.lineTo(13, 13);
+      target.lineTo(-22, 13);
+      target.closePath();
+      paintCarBody(target, color, outlined, glow);
+      // Heavy cabin, twin hood stripes & flat spoiler.
+      rect(-10, -9, 15, 18, 2, "#241914", target);
+      rect(7, -6.5, 11, 3.2, 1, "#fff1e0cc", target);
+      rect(7, 3.3, 11, 3.2, 1, "#fff1e0cc", target);
+      rect(-21, -11, 6, 22, 1, "#3b2318", target);
+      rect(16, -9, 4, 5, 1, "#fffdf5", target);
+      rect(16, 4, 4, 5, 1, "#fffdf5", target);
+      rect(-22, -10, 3.5, 5, 1, "#ff3b5c", target);
+      rect(-22, 5, 3.5, 5, 1, "#ff3b5c", target);
+    } else if (carSlot === "orange2") {
+      // O2: Compact rounded Buggy / Armored SUV.
+      target.fillRect(-15, -17, 10, 6);
+      target.fillRect(5, -17, 10, 6);
+      target.fillRect(-15, 11, 10, 6);
+      target.fillRect(5, 11, 10, 6);
+      target.beginPath();
+      target.roundRect(-20, -13, 40, 26, 11);
+      paintCarBody(target, color, outlined, glow);
+      // Oversized rounded cabin + roof crossbars + bull-bar nose.
+      rect(-14, -9, 20, 18, 7, "#2a1212", target);
+      rect(-10, -1.5, 14, 3, 1.5, "#ffd0c7b8", target);
+      target.strokeStyle = "#ffd6cf";
+      target.lineWidth = 2.2;
+      target.beginPath();
+      target.arc(13, 0, 7.5, -Math.PI * 0.42, Math.PI * 0.42);
+      target.stroke();
+      circle(15, -5.5, 2.5, "#fff8f0", null, 1, target);
+      circle(15, 5.5, 2.5, "#fff8f0", null, 1, target);
+      rect(-20, -8, 3, 5, 1, "#ffccd5", target);
+      rect(-20, 3, 3, 5, 1, "#ffccd5", target);
+    } else {
+      // B1: Classic rounded GT Sport Coupe.
+      target.fillRect(-17, -17, 11, 7);
+      target.fillRect(7, -17, 11, 7);
+      target.fillRect(-17, 10, 11, 7);
+      target.fillRect(7, 10, 11, 7);
+      target.beginPath();
+      target.roundRect(-22, -12, 44, 24, 6);
+      paintCarBody(target, color, outlined, glow);
+      rect(-7, -9, 14, 18, 4, "#112538", target);
+      rect(-19, -8, 8, 16, 3, "#294559", target);
+      rect(14, -9, 5, 6, 2, "#f4ffff", target);
+      rect(14, 3, 5, 6, 2, "#f4ffff", target);
+      rect(-22, -10, 4, 5, 1, "#fb4566", target);
+      rect(-22, 5, 4, 5, 1, "#fb4566", target);
     }
-    rect(-19, -8, 8, 16, 3, "#294559", target);
-    rect(14, -9, 5, 6, 2, "#f4ffff", target);
-    rect(14, 3, 5, 6, 2, "#f4ffff", target);
-    rect(-22, -10, 4, 5, 1, "#fb4566", target);
-    rect(-22, 5, 4, 5, 1, "#fb4566", target);
   }
 
   function currentPlayerSlot() {
@@ -3120,8 +3188,7 @@ function startBrowserGame() {
   }
 
   function drawCar(c, two, currentSlot) {
-    const color = two ? carColors[c.slot] : TEAM_COLOR[c.team];
->>>>>>> 4617f6a (Chaged car color)
+    const color = carPaint(c.slot, two);
     const useGlow = graphics === "high";
     const trs = c.trail;
     for (let i = 0; i < trs.length; i++) {
@@ -3149,117 +3216,7 @@ function startBrowserGame() {
       ctx.lineTo(-19, 4);
       ctx.fill();
     }
-<<<<<<< HEAD
-    if (c.slot === "blue2") {
-      // B2: Pointed open-wheel Formula / Interceptor wedge.
-      ctx.fillStyle = "#02050b";
-      ctx.fillRect(-19, -18, 12, 7);
-      ctx.fillRect(6, -16, 10, 6);
-      ctx.fillRect(-19, 11, 12, 7);
-      ctx.fillRect(6, 10, 10, 6);
-      if (useGlow) {
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 12;
-      }
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(-22, -10);
-      ctx.lineTo(4, -12);
-      ctx.lineTo(24, -3);
-      ctx.lineTo(24, 3);
-      ctx.lineTo(4, 12);
-      ctx.lineTo(-22, 10);
-      ctx.closePath();
-      ctx.fill();
-      if (useGlow) ctx.shadowBlur = 0;
-      // Front wing + rear spoiler + center pod + racing stripe.
-      rect(18, -12, 3.5, 24, 1.5, "#dce7ff");
-      rect(-22, -13, 5, 26, 1.5, "#1d2f66");
-      rect(-8, -6, 14, 12, 4, "#0f1e38");
-      rect(7, -1.8, 12, 3.6, 1.5, "#eef4ff");
-      rect(19, -8, 3, 4, 1, "#f4ffff");
-      rect(19, 4, 3, 4, 1, "#f4ffff");
-      rect(-22, -9, 3, 4.5, 1, "#fb4566");
-      rect(-22, 4.5, 3, 4.5, 1, "#fb4566");
-    } else if (c.slot === "orange") {
-      // O1: Wide beveled Muscle Brawler.
-      ctx.fillStyle = "#02050b";
-      ctx.fillRect(-18, -18, 12, 7);
-      ctx.fillRect(6, -18, 12, 7);
-      ctx.fillRect(-18, 11, 12, 7);
-      ctx.fillRect(6, 11, 12, 7);
-      if (useGlow) {
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 12;
-      }
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(-22, -13);
-      ctx.lineTo(13, -13);
-      ctx.lineTo(21, -8);
-      ctx.lineTo(21, 8);
-      ctx.lineTo(13, 13);
-      ctx.lineTo(-22, 13);
-      ctx.closePath();
-      ctx.fill();
-      if (useGlow) ctx.shadowBlur = 0;
-      // Heavy cabin, twin hood stripes & flat spoiler.
-      rect(-10, -9, 15, 18, 2, "#241914");
-      rect(7, -6.5, 11, 3.2, 1, "#fff1e0cc");
-      rect(7, 3.3, 11, 3.2, 1, "#fff1e0cc");
-      rect(-21, -11, 6, 22, 1, "#3b2318");
-      rect(16, -9, 4, 5, 1, "#fffdf5");
-      rect(16, 4, 4, 5, 1, "#fffdf5");
-      rect(-22, -10, 3.5, 5, 1, "#ff3b5c");
-      rect(-22, 5, 3.5, 5, 1, "#ff3b5c");
-    } else if (c.slot === "orange2") {
-      // O2: Compact rounded Buggy / Armored SUV.
-      ctx.fillStyle = "#02050b";
-      ctx.fillRect(-15, -17, 10, 6);
-      ctx.fillRect(5, -17, 10, 6);
-      ctx.fillRect(-15, 11, 10, 6);
-      ctx.fillRect(5, 11, 10, 6);
-      if (useGlow) {
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 12;
-      }
-      rect(-20, -13, 40, 26, 11, color);
-      if (useGlow) ctx.shadowBlur = 0;
-      // Oversized rounded cabin + roof crossbars + bull-bar nose.
-      rect(-14, -9, 20, 18, 7, "#2a1212");
-      rect(-10, -1.5, 14, 3, 1.5, "#ffd0c7b8");
-      ctx.strokeStyle = "#ffd6cf";
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(13, 0, 7.5, -Math.PI * 0.42, Math.PI * 0.42);
-      ctx.stroke();
-      circle(15, -5.5, 2.5, "#fff8f0");
-      circle(15, 5.5, 2.5, "#fff8f0");
-      rect(-20, -8, 3, 5, 1, "#ffccd5");
-      rect(-20, 3, 3, 5, 1, "#ffccd5");
-    } else {
-      // B1: Classic rounded GT Sport Coupe.
-      ctx.fillStyle = "#02050b";
-      ctx.fillRect(-17, -17, 11, 7);
-      ctx.fillRect(7, -17, 11, 7);
-      ctx.fillRect(-17, 10, 11, 7);
-      ctx.fillRect(7, 10, 11, 7);
-      if (useGlow) {
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 12;
-      }
-      rect(-22, -12, 44, 24, 6, color);
-      if (useGlow) ctx.shadowBlur = 0;
-      rect(-7, -9, 14, 18, 4, "#112538");
-      rect(-19, -8, 8, 16, 3, "#294559");
-      rect(14, -9, 5, 6, 2, "#f4ffff");
-      rect(14, 3, 5, 6, 2, "#f4ffff");
-      rect(-22, -10, 4, 5, 1, "#fb4566");
-      rect(-22, 5, 4, 5, 1, "#fb4566");
-    }
-=======
     drawCarBody(ctx, c.slot, color, two, useGlow);
->>>>>>> 4617f6a (Chaged car color)
     ctx.restore();
     if (two) {
       drawPlayerMarker(c, currentSlot);
