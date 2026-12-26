@@ -1900,7 +1900,7 @@ function startBrowserGame() {
     return null;
   }
   window.addEventListener("keydown", (e) => {
-    if ($("resultsDialog").open || $("padResultsDialog").open || $("historyDialog").open || $("arenaDialog").open) return;
+    if ($("resultsDialog").open || $("padResultsDialog").open || $("historyDialog").open || $("arenaDialog").open || $("tournamentDialog").open) return;
     if (isPad && (!$("padSettingsModal").hidden || editingLayout)) {
       if (e.key === "Escape") {
         if (editingLayout) setLayoutEditMode(false);
@@ -7958,6 +7958,8 @@ function startLanHost() {
   const server = http.createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
     const base = "http://" + req.headers.host;
     try {
       const url = new URL(req.url, base);
