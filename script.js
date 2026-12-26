@@ -1055,12 +1055,6 @@ function startBrowserGame() {
   const fragment = new URLSearchParams(location.hash.slice(1));
   const ALL_SLOTS = ["blue", "blue2", "orange", "orange2"];
   const HASH_KEYS = { blue: "b", blue2: "b2", orange: "o", orange2: "o2" };
-  const SLOT_COLOR = {
-    blue: "#49e4ff",
-    blue2: "#5c7cff",
-    orange: "#ff9a51",
-    orange2: "#ff4f33",
-  };
   const PLAYER_ID = { blue: "P1", blue2: "P2", orange: "P3", orange2: "P4" };
   const TEAM_COLOR = { blue: "#49e4ff", orange: "#ff9a51" };
   const DEFAULT_2V2_COLORS = {
@@ -1100,7 +1094,6 @@ function startBrowserGame() {
     ["Copper", "#AD5839"],
   ];
   const slotTeam = (s) => (s.startsWith("orange") ? "orange" : "blue");
-  const slotColor = (s) => SLOT_COLOR[s] || "#49e4ff";
   const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
   const carFormat = (mode) => (is2v2Mode(mode) ? "2v2" : "1v1");
   const playerId = (s, format) => (format === "1v1" && s === "orange" ? "P2" : PLAYER_ID[s]);
@@ -1192,7 +1185,7 @@ function startBrowserGame() {
   const held = new Set(),
     pointers = new Map(),
     peers = new Map();
-  const stick = { pointer: null, x: 0, y: 0, timer: null, lastSent: 0 };
+  const stick = { pointer: null, rect: null, scale: 1, x: 0, y: 0, timer: null, lastSent: 0 };
   const inputTimeout = 300;
   const HEARTBEAT_MS = 50;
   const INPUT_SEND_INTERVAL_MS = 8;
@@ -1450,8 +1443,7 @@ function startBrowserGame() {
         shownColor = null;
         pending = null;
         status.textContent = "";
-        if (isPad) updatePadHeader();
-        else if (!profile.slots.includes(selected)) selected = profile.slots[0];
+        if (!isPad && !profile.slots.includes(selected)) selected = profile.slots[0];
       }
       const colors = currentColors(format);
       const color = colors[selected];
@@ -1459,7 +1451,7 @@ function startBrowserGame() {
         const chip = $("padCarColor");
         const active = profile.slots.includes(selected);
         const ready = online && active && !!remoteState?.carColors?.[selected];
-        if (chip.hidden) chip.hidden = false;
+        if (chip.hidden === ready) chip.hidden = !ready;
         if (previewCard.hidden === active) previewCard.hidden = !active;
         if (controls.hidden === active) controls.hidden = !active;
         if (pending) {
@@ -1550,14 +1542,10 @@ function startBrowserGame() {
       right: kb.right,
       boost: kb.boost,
       dash: kb.dash,
-      stickX: 0,
-      stickY: 0,
+      stickX: stick.x,
+      stickY: stick.y,
     };
     for (const control of pointers.values()) input[control] = true;
-    if (phoneTicket) {
-      input.stickX = stick.x;
-      input.stickY = stick.y;
-    }
     return input;
   }
 
@@ -1634,88 +1622,52 @@ function startBrowserGame() {
       localStorage.setItem(PAD_PREF_KEY, JSON.stringify(padPrefs));
     } catch {}
   }
-  function currentPadColor() {
-    return remoteState?.carColors?.[slot] || slotColor(slot);
-  }
-  function isLightHex(hex) {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
-    if (!m) return true;
-    const n = parseInt(m[1], 16);
-    const r = (n >> 16) & 255;
-    const g = (n >> 8) & 255;
-    const b = n & 255;
-    return (0.299 * r + 0.587 * g + 0.114 * b) > 125;
-  }
-  let lastPadThemeColor = "";
-  function applyPadTheme() {
-    if (!isPad) return;
-    const accent = currentPadColor();
-    if (accent === lastPadThemeColor) return;
-    lastPadThemeColor = accent;
-    const root = document.documentElement;
-    root.style.setProperty("--stick-accent", accent);
-    root.style.setProperty("--pad-accent", accent);
-    root.style.setProperty(
-      "--pad-accent-ink",
-      isLightHex(accent) ? "#051b23" : "#f5fbff",
-    );
-    const teamEl = $("padTeam");
-    if (teamEl) teamEl.style.color = accent;
-    const chip = $("padCarColor");
-    if (chip) {
-      chip.hidden = false;
-      chip.style.backgroundColor = accent;
-      chip.style.boxShadow = "0 0 10px " + accent;
-    }
-    const isWarmGold = /^#(ff[ab-f]|f[5-9a-f][ab-f]|eab)/i.test(accent);
-    root.style.setProperty(
-      "--dash-face",
-      isWarmGold
-        ? "linear-gradient(145deg, #fff6a8, #ffe047 48%, #f5b700)"
-        : "linear-gradient(145deg, #ffe48f, #ffc145 48%, #f0a425)",
-    );
-    root.style.setProperty("--dash-edge", isWarmGold ? "#fff2a3" : "#ffdf85");
-  }
+  const padControls = {
+    stick: $("thumbstick"),
+    boost: $("padBoostBtn"),
+    dash: $("padDashBtn"),
+  };
+  const padButtons = [padControls.boost, padControls.dash];
   function updatePadHeader() {
     const format = carFormat(remoteState?.mode);
     const active = CAR_COLOR_PROFILES[format].slots.includes(slot);
-    const label = active ? playerId(slot, format) : "2V2 SLOT";
-    const base = label + " · " + slotTeam(slot).toUpperCase();
-    $("padTeam").textContent = padPrefs.name
-      ? padPrefs.name.toUpperCase() + " · " + base
-      : base;
-    applyPadTheme();
+    const label = playerId(slot, format);
+    const team = slotTeam(slot);
+    const name = padPrefs.name || cleanName(remoteState?.names?.[slot]);
+    setText("padUsername", name || "Player " + label.slice(1));
+    setText("padTeam", label + " · " + (active ? teamName(team) + " Team" : "2v2 slot"));
   }
+
+  // Bound stored offsets and sizes to each control's own space after rotation.
   function applyPadLayout() {
-    if (!isPad) return;
-    const stickEl = phoneTicket ? $("analogSteering") : $("digitalSteering");
-    const boostEl = document.querySelector('[data-control="boost"]');
-    const dashEl = document.querySelector('[data-control="dash"]');
-    const sp = padPrefs.positions.stick;
-    const bp = padPrefs.positions.boost;
-    const dp = padPrefs.positions.dash;
-    if (stickEl) {
-      stickEl.style.transform = `translate(${sp.x}px, ${sp.y}px) scale(${padPrefs.stickSize})`;
-      stickEl.style.transformOrigin = "center";
+    for (const [key, control] of Object.entries(padControls)) {
+      const lane = control.parentElement;
+      const size = key === "stick" ? padPrefs.stickSize : padPrefs.btnSize;
+      const position = padPrefs.positions[key];
+      const diameter = control.offsetWidth;
+      if (!diameter) continue;
+      const width = lane.clientWidth;
+      const height = lane.clientHeight;
+      const scale = Math.min(size, (Math.min(width, height) - 6) / diameter);
+      if (key === "stick") stick.scale = scale;
+      const radius = scale * diameter / 2 + 2;
+      const x = control.offsetLeft + diameter / 2;
+      const y = control.offsetTop + diameter / 2;
+      const dx = clamp(position.x, radius - x, width - x - radius);
+      const dy = clamp(position.y, radius - y, height - y - radius);
+      control.style.setProperty("--size", scale);
+      control.style.setProperty("--x", dx + "px");
+      control.style.setProperty("--y", dy + "px");
     }
-    if (boostEl) {
-      boostEl.style.transform = `translate(${bp.x}px, ${bp.y}px) scale(${padPrefs.btnSize})`;
-      boostEl.style.transformOrigin = "center";
-    }
-    if (dashEl) {
-      dashEl.style.transform = `translate(${dp.x}px, ${dp.y}px) scale(${padPrefs.btnSize})`;
-      dashEl.style.transformOrigin = "center";
-    }
+    if (stick.pointer !== null) stick.rect = padControls.stick.getBoundingClientRect();
   }
   let editingLayout = false;
   function setLayoutEditMode(on) {
+    if (on) clearInput();
     editingLayout = on;
     document.body.classList.toggle("editing-layout", on);
     $("layoutEditBar").hidden = !on;
-    if (on) {
-      clearInput();
-      setPadSettingsOpen(false);
-    }
+    if (on) setPadSettingsOpen(false);
   }
   function resetPadLayout() {
     const keepName = padPrefs.name;
@@ -1752,8 +1704,8 @@ function startBrowserGame() {
         el.setPointerCapture(dragId);
         startX = e.clientX;
         startY = e.clientY;
-        origX = padPrefs.positions[key].x;
-        origY = padPrefs.positions[key].y;
+        origX = parseFloat(el.style.getPropertyValue("--x")) || 0;
+        origY = parseFloat(el.style.getPropertyValue("--y")) || 0;
       },
       true,
     );
@@ -1785,7 +1737,7 @@ function startBrowserGame() {
   function inputChanged() {
     if (!isPad || editingLayout) return;
     const input = padInput();
-    document.querySelectorAll("[data-control]").forEach((button) => {
+    padButtons.forEach((button) => {
       button.classList.toggle("pressed", input[button.dataset.control]);
     });
     sendPadInput(true);
@@ -1793,7 +1745,12 @@ function startBrowserGame() {
 
   function paintStick(x, y) {
     $("stickKnob").style.transform = "translate(" + x + "px, " + y + "px)";
-    $("thumbstick").classList.toggle("active", stick.pointer !== null);
+    const control = padControls.stick;
+    control.classList.toggle("active", stick.pointer !== null);
+    const horizontal = stick.x < -0.18 ? "left" : stick.x > 0.18 ? "right" : "";
+    const vertical = stick.y < -0.18 ? "up" : stick.y > 0.18 ? "down" : "";
+    const direction = (horizontal + " " + vertical).trim();
+    if (control.dataset.direction !== direction) control.dataset.direction = direction;
   }
 
   function resetStick() {
@@ -1806,44 +1763,37 @@ function startBrowserGame() {
   function clearInput() {
     held.clear();
     pointers.clear();
-    if (phoneTicket) resetStick();
+    if (isPad) resetStick();
     inputChanged();
   }
 
   function setupThumbstick() {
     document.documentElement.classList.add("phone-pad");
-    applyPadTheme();
-    $("digitalSteering").hidden = true;
-    $("analogSteering").hidden = false;
-    $("keyboardControlHint").hidden = true;
-    $("phoneControlHint").hidden = false;
-
-    const control = $("thumbstick");
-    $("analogSteering")
-      .closest(".pad-inputs")
-      .addEventListener("contextmenu", (event) => event.preventDefault());
+    const control = padControls.stick;
+    $("padDeck").addEventListener("contextmenu", (event) => event.preventDefault());
     function move(event) {
-      const rect = control.getBoundingClientRect();
+      const rect = stick.rect;
       const radius = rect.width * 0.32;
       if (!radius) return;
       const x = (event.clientX - rect.left - rect.width / 2) / radius;
       const y = (event.clientY - rect.top - rect.height / 2) / radius;
       const magnitude = Math.hypot(x, y);
       const deadZone = 0.12;
-      const visualScale = radius / Math.max(1, magnitude);
+      const visualScale = radius / (stick.scale * Math.max(1, magnitude));
       const sens = padPrefs.sensitivity || 1;
       const scaledMag = Math.min(
         1,
         ((magnitude - deadZone) / (1 - deadZone)) * sens,
       );
       const gain = magnitude > deadZone ? scaledMag / magnitude : 0;
-      paintStick(x * visualScale, y * visualScale);
       stick.x = Math.round(x * gain * 100) / 100;
       stick.y = Math.round(y * gain * 100) / 100;
+      paintStick(x * visualScale, y * visualScale);
     }
 
     control.addEventListener("pointerdown", (event) => {
-      if (stick.pointer !== null || event.button !== 0) return;
+      if (editingLayout || stick.pointer !== null || event.button !== 0) return;
+      stick.rect = control.getBoundingClientRect();
       event.preventDefault();
       control.setPointerCapture(event.pointerId);
       stick.pointer = event.pointerId;
@@ -1881,6 +1831,13 @@ function startBrowserGame() {
   }
   window.addEventListener("keydown", (e) => {
     if ($("resultsDialog").open || $("padResultsDialog").open || $("historyDialog").open || $("arenaDialog").open) return;
+    if (isPad && (!$("padSettingsModal").hidden || editingLayout)) {
+      if (e.key === "Escape") {
+        if (editingLayout) setLayoutEditMode(false);
+        else setPadSettingsOpen(false);
+      }
+      return;
+    }
     if (e.target.matches("select,input,textarea")) return;
     if (e.target.matches("button") && e.key === "Enter") return;
     const a = routeKey(e);
@@ -1897,9 +1854,6 @@ function startBrowserGame() {
       togglePerfHud();
     } else if (e.key === "Escape" && !isPad) {
       setSettingsOpen(false);
-    } else if (e.key === "Escape" && isPad) {
-      if (editingLayout) setLayoutEditMode(false);
-      else setPadSettingsOpen(false);
     }
   });
   window.addEventListener("keyup", (e) => {
@@ -1931,30 +1885,106 @@ function startBrowserGame() {
     );
   }
 
+  function syncPadLink(online) {
+    const link = $("padLink");
+    const rtt = online ? remoteState?.rtt : null;
+    const measured = Number.isFinite(rtt) && rtt >= 0;
+    const status = !online ? "offline" : !measured ? "connected" :
+      rtt >= 150 ? "poor" : rtt >= 80 ? "elevated" : "healthy";
+    const latency = measured ? Math.round(rtt) + " ms" : online ? "– ms" : "Offline";
+    if (link.dataset.status !== status) link.dataset.status = status;
+    setText("padLatency", latency);
+    const text = !online ? "Disconnected" : measured ? "Connected · " + latency : "Connected · Latency unavailable";
+    if (link.title !== text) {
+      link.title = text;
+      link.setAttribute("aria-label", text);
+    }
+    const phase = online ? remoteState?.phase || "ready" : "offline";
+    const live = phase === "playing";
+    setText("remotePhase", live ? "LIVE" : phase === "countdown" ? "Kickoff" : phase.toUpperCase());
+    $("remotePhase").classList.toggle("live", live);
+    const number = online && remoteState?.sequence;
+    const showNumber = number > 0 && phase !== "ready";
+    const counter = $("padMatchNumber");
+    if (showNumber === counter.hidden) counter.hidden = !showNumber;
+    if (showNumber) setText("padMatchNumber", "Match " + number);
+  }
+
+  function syncPadSetup(online) {
+    const ready = online && !!remoteState;
+    const details = $("padMatchDetails");
+    if (details.hidden === ready) details.hidden = !ready;
+    if (!ready) {
+      setText("padMatchInfo", "Waiting for the arena.");
+      return;
+    }
+    const state = remoteState;
+    setText("padMatchInfo", MATCH_MODE_NAMES[state.mode] + " · " + fmt(state.duration));
+    setText("padSetupArena", state.arenaChoice === "random" ? "Random" : arenaTheme(state.arenaChoice || state.arena).name);
+    setText("padSetupDifficulty", isLocalMode(state.mode) ? "Off" : state.difficulty);
+    setText("padSetupGraphics", state.graphics);
+    setText("padSetupPerf", state.perfHud ? "On" : "Off");
+  }
+
+  let lastEnergy, lastCharge;
+  function syncPadEnergy(online) {
+    const active = online && remoteState?.carColors?.[slot];
+    const value = active ? remoteState[slot + "Boost"] : null;
+    const energy = Number.isFinite(value) ? clamp(Math.round(value), 0, 100) : null;
+    if (lastEnergy !== energy) {
+      lastEnergy = energy;
+      const meter = $("padEnergy");
+      const color = energy >= 75 ? "cyan" : energy >= 40 ? "blue" : energy >= 15 ? "orange" : "red";
+      meter.style.setProperty("--energy", "var(--" + color + ")");
+      if (energy === null) meter.removeAttribute("aria-valuenow");
+      else meter.setAttribute("aria-valuenow", energy);
+      meter.setAttribute("aria-valuetext", energy === null ? "Unavailable" : energy + "%");
+      setText("remoteBoost", energy === null ? "––%" : energy + "%");
+      $("remoteBar").style.transform = "scaleX(" + (energy ?? 0) / 100 + ")";
+    }
+    // The engine needs more than one unit. Keep capture for a held button.
+    const disabled = Number.isFinite(value) && value <= 1;
+    if (padControls.boost.getAttribute("aria-disabled") !== String(disabled))
+      padControls.boost.setAttribute("aria-disabled", String(disabled));
+    const charge = active ? remoteState.dashCharge?.[slot] ?? 100 : 100;
+    if (charge !== lastCharge) {
+      lastCharge = charge;
+      padControls.dash.classList.toggle("cooling", charge < 100);
+      padControls.dash.style.setProperty("--charge", charge + "%");
+    }
+  }
+
+  function syncPadScore(id, score) {
+    const el = $(id);
+    const previous = el.textContent;
+    if (previous === String(score)) return;
+    setText(id, String(score));
+    if (score > Number(previous) && !motionQuery.matches && remoteState.graphics !== "low")
+      el.classList.add("score-pop");
+  }
+
   function connection() {
     if (isPad) {
       const online = Date.now() - lastGame < 2200;
+      if (!online && lastGame) {
+        lastGame = 0;
+        clearInput();
+      }
       refreshCarEditor(online);
       $("dot").classList.toggle("online", online);
-      $("connection").textContent = online
-        ? "Arena connected"
-        : "Waiting for arena";
-      $("remotePhase").textContent = online
-        ? (remoteState?.phase || "READY").toUpperCase()
-        : "OFFLINE";
-      setText("padMatchInfo", online && remoteState
-        ? MATCH_MODE_NAMES[remoteState.mode] + " · " + fmt(remoteState.duration)
-        : "Waiting for the arena. Match settings are managed on the host.");
+      setText("connection", online ? "Arena connected" : "Waiting for arena");
+      updatePadHeader();
+      syncPadLink(online);
       syncPadResults(online);
       syncPadArena(online);
-      applyPadTheme();
+      syncPadEnergy(online);
+      if (!$("padSettingsModal").hidden) syncPadSetup(online);
       if (!remoteState) return;
-      $("remoteBlue").textContent = remoteState.blue;
-      $("remoteOrange").textContent = remoteState.orange;
-      $("remoteTime").textContent = fmt(remoteState.time);
-      const boost = Math.round(remoteState[slot + "Boost"]) + "%";
-      $("remoteBoost").textContent = boost;
-      $("remoteBar").style.width = boost;
+      $("padDeck").classList.toggle("low-effects", remoteState.graphics === "low");
+      syncPadScore("remoteBlue", remoteState.blue);
+      syncPadScore("remoteOrange", remoteState.orange);
+      setText("remoteTime", fmt(remoteState.time));
+      setText("padClockLabel", remoteState.overtime ? "OT" : "Time");
       return;
     }
 
@@ -2002,6 +2032,7 @@ function startBrowserGame() {
         connDirty = true;
       } else if (message.type === "bye") {
         lastGame = 0;
+        clearInput();
         connection();
         return;
       }
@@ -2192,9 +2223,10 @@ function startBrowserGame() {
     events.addEventListener("occupied", () => {
       events.close();
       onStatus("duplicate");
-      if (isPad)
-        $("phoneControlHint").textContent =
-          "This team already has a phone. Close that controller and reload.";
+      if (isPad) {
+        $("phoneControlHint").hidden = false;
+        $("phoneControlHint").textContent = "Slot occupied. Close the other controller and reload.";
+      }
     });
     events.onerror = () => {
       pending.length = 0;
@@ -2312,7 +2344,9 @@ function startBrowserGame() {
       for (const entry of slotConns.values()) {
         const c = entry.ctrl || entry.input;
         if (c?.open) maxBuf = Math.max(maxBuf, getBufferedAmount(c));
-        sendReliable(entry, message);
+        // The desktop HUD averages all peers. Send each phone its own recent RTT.
+        const rtt = Date.now() - entry.rttAt < 3500 ? entry.rtt : null;
+        sendReliable(entry, { ...message, state: { ...message.state, rtt } });
       }
       perf.queueBytes = maxBuf;
     };
@@ -2447,6 +2481,11 @@ function startBrowserGame() {
         conn.on("data", (data) => {
           if (!data || typeof data !== "object") return;
           if (data.type === "pong") {
+            const elapsed = performance.now() - data.t;
+            if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < 5000) {
+              entry.rtt = Math.round(elapsed);
+              entry.rttAt = Date.now();
+            }
             receive(
               {
                 type: "pong",
@@ -2560,8 +2599,9 @@ function startBrowserGame() {
     const retryBtn = $("remoteReconnect");
 
     function setPadHint(text, showRetry = false) {
-      if (hintEl) hintEl.textContent = text;
-      if (retryBtn) retryBtn.hidden = !showRetry;
+      hintEl.hidden = !text;
+      hintEl.textContent = text;
+      retryBtn.hidden = !showRetry;
     }
 
     function sendMsg(message) {
@@ -2657,10 +2697,7 @@ function startBrowserGame() {
               retries = 0;
               occupied = false;
               lastGame = Date.now();
-              setPadHint(
-                "Connected! Push the stick where you want the car to go. Hold Boost or tap Dash.",
-                false,
-              );
+              setPadHint("");
               sendMsg({ type: "hello" });
               if (padPrefs.name)
                 sendMsg({
@@ -2727,13 +2764,11 @@ function startBrowserGame() {
       },
     };
 
-    if (retryBtn) {
-      retryBtn.onclick = () => {
-        retries = 0;
-        occupied = false;
-        openPeer();
-      };
-    }
+    retryBtn.onclick = () => {
+      retries = 0;
+      occupied = false;
+      openPeer();
+    };
 
     document.addEventListener("visibilitychange", () => {
       if (
@@ -2889,6 +2924,7 @@ function startBrowserGame() {
     particles = [],
     pads = [];
   let matchStats = null;
+  const DASH_COOLDOWN = 1.25;
   let matchSequence = 0;
   let careerEligible = false;
   let finalResult = null;
@@ -3066,6 +3102,10 @@ function startBrowserGame() {
     const now = performance.now();
     if (!force && now - lastStatePushAt < 95) return;
     lastStatePushAt = now;
+    const dashCharge = {};
+    for (const car of cars) {
+      if (car.cool > 0) dashCharge[car.slot] = Math.floor(100 * (1 - car.cool / DASH_COOLDOWN));
+    }
     post("state", {
       state: {
         phase,
@@ -3086,7 +3126,9 @@ function startBrowserGame() {
         blue,
         orange,
         time,
-        rtt: perf.rtt !== null ? Math.round(perf.rtt) : null,
+        rtt: null,
+        overtime,
+        dashCharge,
         blueBoost: carBySlot("blue")?.boost ?? 100,
         blue2Boost: carBySlot("blue2")?.boost ?? 100,
         orangeBoost: carBySlot("orange")?.boost ?? 100,
@@ -3736,12 +3778,12 @@ function startBrowserGame() {
     forward *= Math.exp(-(throttle || boost ? 0.62 : 2.1) * dt);
     let maxSpeed = (boost ? 495 : driveLimit) * difficultyScale;
     if (c.cool > 0.95)
-      maxSpeed = Math.max(maxSpeed, (620 * difficultyScale * c.cool) / 1.25);
+      maxSpeed = Math.max(maxSpeed, (620 * difficultyScale * c.cool) / DASH_COOLDOWN);
     forward = clamp(forward, -185 * difficultyScale, maxSpeed);
 
     if ((input.dashTap || (input.dash && !c.dashHeld)) && c.cool <= 0) {
       forward = Math.min(620, Math.max(forward, 165) + 275 * difficultyScale);
-      c.cool = 1.25;
+      c.cool = DASH_COOLDOWN;
       burst(c.x, c.y, carColorsByFormat[carFormat(matchMode)][c.slot], 12, 120);
       audioManager.play("dash", pitchPan(c.x), isBot ? 0.75 : 1);
     }
@@ -4214,7 +4256,7 @@ function startBrowserGame() {
       ctx.fillStyle = "#ffffff33";
       ctx.fillRect(c.x - 15, c.y + 23, 30, 2);
       ctx.fillStyle = color;
-      ctx.fillRect(c.x - 15, c.y + 23, 30 * (1 - c.cool / 1.25), 2);
+      ctx.fillRect(c.x - 15, c.y + 23, 30 * (1 - c.cool / DASH_COOLDOWN), 2);
     }
   }
   function drawBall() {
@@ -4409,47 +4451,43 @@ function startBrowserGame() {
   }
   function setPadSettingsOpen(open) {
     const modal = $("padSettingsModal");
-    if (!modal) return;
+    if (open) {
+      clearInput();
+      syncPadSetup(Date.now() - lastGame < 2200);
+    }
+    const wasOpen = !modal.hidden;
     modal.hidden = !open;
+    $("padDeck").inert = open;
     $("padSettingsBackdrop").hidden = !open;
     $("padSettingsBtn").setAttribute("aria-expanded", String(open));
-    $("padSettingsBtn").classList.toggle("active", open);
+    if (open) $("closePadSettings").focus({ preventScroll: true });
+    else if (wasOpen && !editingLayout) $("padSettingsBtn").focus({ preventScroll: true });
   }
-  function isPadFullscreenActive() {
-    return (
-      document.fullscreenElement === document.documentElement ||
-      document.webkitFullscreenElement === document.documentElement ||
-      document.documentElement.classList.contains("pad-fullscreen")
-    );
-  }
+
   function syncPadFullscreen() {
-    const active = isPadFullscreenActive();
+    const active = !!(document.fullscreenElement || document.webkitFullscreenElement);
     $("padFullscreen").setAttribute("aria-pressed", String(active));
-    $("padFsExpand").hidden = active;
-    $("padFsCompress").hidden = !active;
-    document.documentElement.classList.toggle("pad-fullscreen", active);
+    $("padFullscreen").setAttribute("aria-label", active ? "Exit fullscreen" : "Enter fullscreen");
+    $("padFsExpand").toggleAttribute("hidden", active);
+    $("padFsCompress").toggleAttribute("hidden", !active);
   }
+
+  let fullscreenNotice;
   async function togglePadFullscreen() {
-    if (!isPad) return;
     const root = document.documentElement;
     try {
-      if (
-        document.fullscreenElement === root ||
-        document.webkitFullscreenElement === root
-      ) {
-        if (document.exitFullscreen) await document.exitFullscreen();
-        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-      } else if (root.classList.contains("pad-fullscreen")) {
-        root.classList.remove("pad-fullscreen");
-      } else if (root.requestFullscreen) {
-        await root.requestFullscreen();
-      } else if (root.webkitRequestFullscreen) {
-        root.webkitRequestFullscreen();
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        await exit.call(document);
       } else {
-        root.classList.add("pad-fullscreen");
+        const enter = root.requestFullscreen || root.webkitRequestFullscreen;
+        await enter.call(root);
       }
     } catch {
-      root.classList.toggle("pad-fullscreen");
+      const notice = $("padFullscreenNotice");
+      notice.hidden = false;
+      clearTimeout(fullscreenNotice);
+      fullscreenNotice = setTimeout(() => { notice.hidden = true; }, 3000);
     }
     syncPadFullscreen();
   }
@@ -5075,20 +5113,21 @@ function startBrowserGame() {
   }
 
   function syncPadArena(online) {
-    const label = $("padArenaName");
-    const current = online && remoteState?.arena;
+    const label = $("padArenaBadge");
+    const choosing = remoteState?.phase === "ready" || remoteState?.phase === "over";
+    const current = online && ((choosing && remoteState.arenaChoice) || remoteState?.arena);
     if (label.hidden === !!current) label.hidden = !current;
     if (!current) {
       padFeedbackState = null;
       return;
     }
-    const pendingRandom = remoteState.phase === "ready" && remoteState.arenaChoice === "random";
-    const labelKey = pendingRandom ? "random:" + current : current;
-    if (padArenaSeen !== labelKey) {
-      padArenaSeen = labelKey;
+    if (padArenaSeen !== current) {
+      padArenaSeen = current;
+      const pendingRandom = current === "random";
       const theme = arenaTheme(current);
-      setText("padArenaName", pendingRandom ? "Random arena at kickoff" : theme.name);
-      applyArenaAccent(label, theme.id);
+      const icon = pendingRandom ? "random" : theme.id;
+      setText("padArenaName", pendingRandom ? "Random Arena" : theme.name);
+      $("padArenaIcon").setAttribute("href", "#pad-icon-" + icon);
     }
     const { sequence, blue, orange, impacts } = remoteState;
     const hit = impacts?.[slot] ?? 0;
@@ -5238,20 +5277,19 @@ function startBrowserGame() {
   setupCarEditor();
   if (isPad) {
     $("controller").hidden = false;
-    if (phoneTicket) setupThumbstick();
-    updatePadHeader();
-    applyPadTheme();
+    setupThumbstick();
+    $("padProfile").dataset.team = slotTeam(slot);
+    for (const id of ["remoteBlue", "remoteOrange"]) {
+      $(id).onanimationend = () => $(id).classList.remove("score-pop");
+    }
+    new ResizeObserver(applyPadLayout).observe($("padDeck"));
     syncPadPrefInputs();
     applyPadLayout();
-    setupLayoutDrag(
-      phoneTicket ? $("analogSteering") : $("digitalSteering"),
-      "stick",
-    );
-    setupLayoutDrag(document.querySelector('[data-control="boost"]'), "boost");
-    setupLayoutDrag(document.querySelector('[data-control="dash"]'), "dash");
+    for (const [key, control] of Object.entries(padControls)) setupLayoutDrag(control, key);
     $("padFullscreen").onclick = togglePadFullscreen;
     for (const ev of ["fullscreenchange", "webkitfullscreenchange"])
       document.addEventListener(ev, syncPadFullscreen);
+    syncPadFullscreen();
     $("padSettingsBtn").onclick = () =>
       setPadSettingsOpen($("padSettingsModal").hidden);
     $("closePadSettings").onclick = () => setPadSettingsOpen(false);
@@ -5291,17 +5329,17 @@ function startBrowserGame() {
       applyPadLayout();
       savePadPrefs();
     };
-    document.querySelectorAll("[data-control]").forEach((b) => {
+    padButtons.forEach((b) => {
       b.addEventListener("pointerdown", (e) => {
         e.preventDefault();
+        if (editingLayout || e.button !== 0 || b.getAttribute("aria-disabled") === "true") return;
         b.setPointerCapture(e.pointerId);
         pointers.set(e.pointerId, b.dataset.control);
         inputChanged();
         padButtonFeedback(b.dataset.control);
       });
       const release = (e) => {
-        pointers.delete(e.pointerId);
-        inputChanged();
+        if (pointers.delete(e.pointerId)) inputChanged();
       };
       for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
         b.addEventListener(type, release);

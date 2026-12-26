@@ -397,178 +397,91 @@
         </aside>
       </div>
     </main>
-    <main id="controller" class="controller" hidden>
-      <h1 class="browser-pad-heading">Arena <em>controller</em></h1>
-      <section class="panel pad" aria-label="Arena controller">
-        <div class="padhead">
-          <div class="pad-player">
-            <span id="padCarColor" hidden></span>
-            <span id="padTeam">BLUE TEAM</span>
-          </div>
-          <div class="padhead-right">
-            <b id="remotePhase">OFFLINE</b>
-            <button
-              id="padSettingsBtn"
-              class="icon-btn pad-icon-btn"
-              type="button"
-              aria-label="Match settings"
-              aria-controls="padSettingsModal"
-              aria-expanded="false"
-              title="Match settings"
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="3" />
-                <path
-                  d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
-                />
-              </svg>
-            </button>
-            <button
-              id="padFullscreen"
-              class="icon-btn pad-icon-btn"
-              type="button"
-              aria-label="Toggle fullscreen"
-              aria-pressed="false"
-              title="Toggle fullscreen"
-            >
-              <svg
-                id="padFsExpand"
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-                <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-                <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-                <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-              </svg>
-              <svg
-                id="padFsCompress"
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-                hidden
-              >
-                <path d="M8 3v3a2 2 0 0 1-2 2H3" />
-                <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
-                <path d="M3 16h3a2 2 0 0 1 2 2v3" />
-                <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div class="remote-overview">
-          <p id="padArenaName" class="pad-arena-name" hidden></p>
-          <div class="remotehud">
-            <div><small>BLUE</small><strong id="remoteBlue">0</strong></div>
-            <div><small>TIME</small><strong id="remoteTime">1:30</strong></div>
-            <div><small>ORANGE</small><strong id="remoteOrange">0</strong></div>
-          </div>
-          <div class="padboost">
-            <span>YOUR BOOST <b id="remoteBoost">100%</b></span>
-            <div class="track"><i id="remoteBar"></i></div>
-          </div>
-        </div>
-        <div class="pad-inputs">
-          <div id="digitalSteering" class="padcontrols">
-            <div class="steer">
-              <button
-                class="control"
-                data-control="left"
-                aria-label="Steer left"
-              >
-                ◀<small>LEFT</small>
-              </button>
-              <button
-                class="control"
-                data-control="right"
-                aria-label="Steer right"
-              >
-                ▶<small>RIGHT</small>
-              </button>
-            </div>
-            <div class="pedals">
-              <button
-                class="control go"
-                data-control="up"
-                aria-label="Accelerate"
-              >
-                ▲<small>DRIVE</small>
-              </button>
-              <button class="control" data-control="down" aria-label="Reverse">
-                ▼<small>REVERSE</small>
-              </button>
+    <main id="controller" class="controller" aria-label="Arena controller" hidden>
+      <svg class="pad-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <symbol id="pad-icon-gamepad" viewBox="0 0 32 32">
+            <path fill="currentColor" fill-rule="evenodd" d="M10 7c-3 0-5 2-6 6L2.4 21c-.9 4.6 3 6.1 5.6 3.2L12 20h8l4 4.2c2.6 2.9 6.5 1.4 5.6-3.2L28 13c-1-4-3-6-6-6l-3 1h-6zm-2 5v2H6v2h2v2h2v-2h2v-2h-2v-2zm15 0a1.5 1.5 0 1 0 .1 0zm-3 3a1.5 1.5 0 1 0 .1 0z"/>
+          </symbol>
+          <symbol id="pad-icon-bolt" viewBox="0 0 24 24"><path fill="currentColor" d="M15.5 1 3 14h7l-2 9L21 9h-7z"/></symbol>
+          <symbol id="pad-icon-dash" viewBox="0 0 32 24"><path fill="currentColor" d="M1 2h7l8 10-8 10H1l8-10zm12 0h7l8 10-8 10h-7l8-10z"/></symbol>
+          <symbol id="pad-icon-link" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M2 8a16 16 0 0 1 20 0M5.5 12a10.5 10.5 0 0 1 13 0M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="20" r="1.5" fill="currentColor"/></symbol>
+          <symbol id="pad-icon-expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+          <symbol id="pad-icon-compress" viewBox="0 0 24 24"><path d="M9 3v6H3m12-6v6h6m0 6h-6v6M3 15h6v6"/></symbol>
+          <symbol id="pad-icon-gear" viewBox="0 0 24 24"><path d="m10 2-.7 2.5-2 .9L5 4.5 2.8 8.2l1.9 1.9-.1 2.3L3 14.2l2 4 2.6-.5 1.9 1.1.6 2.5h4l.7-2.5 2-1 2.5.5 2-3.8-1.8-1.9v-2.3l1.7-1.9-2.1-3.7-2.5.6-1.9-1L14 2z"/><circle cx="12" cy="11.8" r="3.4"/></symbol>
+          <symbol id="pad-icon-neon" viewBox="0 0 36 24"><path d="M1 21h34M5 20v-6h4V7h5v13m2 0V3h5v17m2 0v-9h5v9m2 0v-5h3v5"/></symbol>
+          <symbol id="pad-icon-space" viewBox="0 0 36 24"><circle cx="18" cy="12" r="8"/><ellipse cx="18" cy="12" rx="17" ry="4" transform="rotate(-22 18 12)"/></symbol>
+          <symbol id="pad-icon-desert" viewBox="0 0 36 24"><circle cx="26" cy="7" r="3"/><path d="m1 21 11-15 9 15m-7 0 9-10 12 10zM2 21h31"/></symbol>
+          <symbol id="pad-icon-cyber" viewBox="0 0 36 24"><rect x="10" y="5" width="16" height="14" rx="2"/><path d="M14 1v4m8-4v4m-8 14v4m8-4v4M4 9h6m-6 6h6m16-6h6m-6 6h6m-11-6-5 6h5"/></symbol>
+          <symbol id="pad-icon-random" viewBox="0 0 36 24"><path d="M2 6h6c7 0 10 12 17 12h7m-5-4 5 4-5 4M2 18h6c3 0 5-2 7-5m6-6 4-1h7m-5-4 5 4-5 4"/></symbol>
+        </defs>
+      </svg>
+      <section id="padDeck" class="pad-deck" aria-label="Match controls">
+        <div class="pad-chassis" aria-hidden="true"><i></i></div>
+        <header class="pad-header">
+          <div class="pad-profile">
+            <span class="profile-emblem"><svg aria-hidden="true"><use href="#pad-icon-gamepad"/></svg></span>
+            <div id="padProfile" class="profile-text"><strong id="padUsername">Controller</strong>
+              <span><i id="padCarColor" hidden></i><b id="padTeam">Awaiting assignment</b></span>
             </div>
           </div>
-          <div id="analogSteering" class="analog-steering" hidden>
-            <div
-              id="thumbstick"
-              class="thumbstick"
-              role="group"
-              aria-label="Drive and steer"
-              aria-describedby="phoneControlHint"
-            >
-              <span class="stick-ring" aria-hidden="true"></span>
-              <span class="stick-arrow stick-up" aria-hidden="true">▲</span>
-              <span class="stick-arrow stick-right" aria-hidden="true">▶</span>
-              <span class="stick-arrow stick-down" aria-hidden="true">▼</span>
-              <span class="stick-arrow stick-left" aria-hidden="true">◀</span>
+          <div class="pad-match">
+            <div class="pad-score-frame">
+              <div class="pad-scoreboard" aria-label="Match scoreboard">
+                <div><small>Blue</small><strong id="remoteBlue">–</strong></div>
+                <div class="pad-clock"><small id="padClockLabel">Time</small><strong id="remoteTime">–:––</strong></div>
+                <div><small>Orange</small><strong id="remoteOrange">–</strong></div>
+              </div>
+            </div>
+            <div id="padArenaBadge" class="pad-arena" hidden>
+              <span><svg viewBox="0 0 36 24" aria-hidden="true"><use id="padArenaIcon" href="#pad-icon-neon"/></svg><b id="padArenaName"></b></span>
+            </div>
+          </div>
+          <div class="pad-tools">
+            <div id="padLink" class="pad-link" data-status="offline" role="status">
+              <svg aria-hidden="true"><use href="#pad-icon-link"/></svg><span id="padLatency">Offline</span>
+            </div>
+            <div class="pad-session"><b id="remotePhase">Offline</b><span id="padMatchNumber" hidden></span></div>
+            <button id="padFullscreen" class="pad-tool" type="button" aria-label="Enter fullscreen" aria-pressed="false" title="Fullscreen">
+              <svg id="padFsExpand" aria-hidden="true"><use href="#pad-icon-expand"/></svg>
+              <svg id="padFsCompress" aria-hidden="true" hidden><use href="#pad-icon-compress"/></svg>
+            </button>
+            <button id="padSettingsBtn" class="pad-tool" type="button" aria-label="Controller settings" aria-controls="padSettingsModal" aria-expanded="false" title="Controller settings">
+              <svg aria-hidden="true"><use href="#pad-icon-gear"/></svg>
+            </button>
+          </div>
+        </header>
+        <div class="pad-controls">
+          <div class="pad-lane stick-lane">
+            <div id="thumbstick" class="thumbstick" role="group" aria-label="Drive and steer" aria-description="Push in any direction. Keyboard controllers can also use WASD or the arrow keys.">
+              <i class="stick-arrow stick-up" aria-hidden="true"></i><i class="stick-arrow stick-right" aria-hidden="true"></i>
+              <i class="stick-arrow stick-down" aria-hidden="true"></i><i class="stick-arrow stick-left" aria-hidden="true"></i>
               <span id="stickKnob" class="stick-knob" aria-hidden="true"></span>
             </div>
-            <span class="stick-label">DRIVE &amp; STEER</span>
           </div>
-          <div class="powers">
-            <button
-              class="control nitro"
-              data-control="boost"
-              aria-label="Hold to boost"
-            >
-              <span class="power-icon" aria-hidden="true">⚡</span
-              ><small>BOOST</small>
+          <div class="pad-lane boost-lane">
+            <button class="pad-power" id="padBoostBtn" data-control="boost" type="button" aria-label="Hold to boost">
+              <span class="power-face"><svg aria-hidden="true"><use href="#pad-icon-bolt"/></svg><b>Boost</b></span>
             </button>
-            <button
-              class="control dash"
-              data-control="dash"
-              aria-label="Tap to dash"
-            >
-              <span class="power-icon" aria-hidden="true">↯</span
-              ><small>DASH</small>
+          </div>
+          <div class="pad-lane dash-lane">
+            <button class="pad-power dash-power" id="padDashBtn" data-control="dash" type="button" aria-label="Tap to dash">
+              <span class="power-face"><svg aria-hidden="true"><use href="#pad-icon-dash"/></svg><b>Dash</b></span>
             </button>
           </div>
         </div>
-        <div class="actions">
-          <button id="remoteViewResults" type="button" hidden>View Results</button>
+        <div class="pad-notice">
+          <p id="padFullscreenNotice" role="status" hidden>Fullscreen unavailable in this browser.</p>
+          <p id="phoneControlHint" role="status" hidden></p>
+          <button id="remoteViewResults" type="button" hidden>View results</button>
           <button id="remoteReconnect" type="button" hidden>Reconnect</button>
         </div>
-        <p id="phoneControlHint" class="hint" hidden>
-          Push the stick where you want the car to go. Hold Boost or tap Dash
-          with your other thumb.
-        </p>
-        <p id="keyboardControlHint" class="hint">
-          Hold controls together. Keyboard: WASD, Space, Shift.
-        </p>
+        <div id="padEnergy" class="pad-energy" role="meter" aria-label="Your boost energy" aria-valuemin="0" aria-valuemax="100" aria-valuetext="Unavailable">
+          <div class="energy-frame"><svg aria-hidden="true"><use href="#pad-icon-bolt"/></svg>
+            <div class="energy-segments" aria-hidden="true"><i id="remoteBar"></i></div>
+            <b id="remoteBoost">––%</b>
+          </div>
+        </div>
       </section>
       <div id="layoutEditBar" class="layout-edit-bar" hidden>
         <span>Drag stick, Boost or Dash</span>
@@ -614,7 +527,14 @@
           </section>
 
           <p class="pad-sec-label">MATCH SETUP</p>
-          <p id="padMatchInfo" class="hint">Waiting for the arena. Match settings are managed on the host.</p>
+          <p id="padMatchInfo" class="hint">Waiting for the arena.</p>
+          <dl class="pad-match-details" id="padMatchDetails" hidden>
+            <div><dt>Arena</dt><dd id="padSetupArena"></dd></div>
+            <div><dt>Bot difficulty</dt><dd id="padSetupDifficulty"></dd></div>
+            <div><dt>Graphics</dt><dd id="padSetupGraphics"></dd></div>
+            <div><dt>Performance HUD</dt><dd id="padSetupPerf"></dd></div>
+          </dl>
+          <p class="hint">The arena host manages match settings.</p>
 
           <p class="pad-sec-label">LOCAL AUDIO &amp; FEEDBACK</p>
           <div id="padAudioSettings" class="audio-settings"></div>
@@ -668,7 +588,7 @@
           </button>
         </div>
       </section>
-      <a class="back" href="index.html">← Open arena</a>
+
     </main>
     <dialog id="resultsDialog" class="match-dialog results-dialog" aria-labelledby="resultsTitle">
       <div class="results-shell">
