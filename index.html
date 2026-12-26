@@ -229,7 +229,7 @@
             <i id="blueDot"></i> Blue P1 <b id="blueConn">Offline</b>
           </div>
           <div class="peer" data-p2="true" hidden>
-            <i id="blue2Dot"></i> Blue P2 <b id="blue2Conn">Offline</b>
+            <i id="blue2Dot"></i> <span id="blue2PeerLabel">Blue P2</span> <b id="blue2Conn">Offline</b>
           </div>
           <div class="peer">
             <i id="orangeDot"></i> <span id="orangePeerLabel">Orange P2</span> <b id="orangeConn">Offline</b>
@@ -244,6 +244,7 @@
           <label for="mode">Game mode</label><select id="mode">
             <option value="bot">1 vs 1 • Computer rival</option>
             <option value="local">1 vs 1 • Local controllers</option>
+            <option value="boomerang">Boomerang · 1 vs 1 vs 1</option>
             <option value="bot2v2">2 vs 2 • Bot match (bigger arena)</option>
             <option value="local2v2">
               2 vs 2 • Local / phones (bigger arena)
@@ -258,6 +259,17 @@
             <option value="90" selected>90 seconds</option>
             <option value="180">3 minutes</option>
             <option value="300">5 minutes</option>
+          </select>
+          <label for="ballStyle">Match ball</label>
+          <select id="ballStyle">
+            <option>Normal</option>
+            <option>Cosmic</option>
+            <option>Black Hole</option>
+            <option>Magma</option>
+            <option>Frost</option>
+            <option>Volt</option>
+            <option>Prism</option>
+            <option>Solar</option>
           </select>
           <label for="graphics">Graphics quality</label><select id="graphics">
             <option value="low">Low (max FPS)</option>
@@ -283,7 +295,7 @@
         </section>
         <section id="gameCarCustomization" class="panel side car-customization" aria-labelledby="gameCarTitle">
           <h2 id="gameCarTitle">Car Customization</h2>
-          <p class="hint">1v1 and 2v2 matches have separate color settings.</p>
+          <p class="hint">Boomerang, 1v1 and 2v2 each save their own car colors.</p>
         </section>
         <section class="panel side">
           <h2>Audio Settings</h2>

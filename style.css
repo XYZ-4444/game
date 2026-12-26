@@ -3406,3 +3406,35 @@ canvas.result-car {
     display: none;
   }
 }
+
+.goal-reactions:not([hidden]) {
+  position: fixed;
+  z-index: 9999;
+  left: 50%;
+  top: 24%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 4px;
+  border-radius: 18px;
+  padding: 6px;
+  background: #081323ed;
+  border: 1px solid #65eeff66;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.goal-reactions button {
+  pointer-events: auto;
+  touch-action: manipulation;
+  padding: 0;
+  min-width: 0;
+  width: min(13vw, 50px);
+  height: 46px;
+  background: #223450;
+  border-radius: 12px;
+  font-size: 25px;
+}
+.goal-reactions span {
+  padding: 6px 10px;
+  color: white;
+  font: bold clamp(15px, 2vw, 30px) system-ui;
+}

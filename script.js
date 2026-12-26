@@ -11,13 +11,20 @@ function readCarColorEdit(message) {
   const { request, format } = message;
   if (
     color &&
-    (format === "1v1" || format === "2v2") &&
+    (format === "1v1" || format === "2v2" || format === "boomerang") &&
     typeof request === "string" &&
     /^[a-z0-9]{1,16}-\d{1,10}$/.test(request)
   ) {
     return { color, request, format };
   }
   return null;
+}
+
+const taunts = ["😂","🤡","😭","🥱","💀","🤫"];
+function readReaction(message) {
+  if (message.action !== "reaction" || !taunts.includes(message.emoji) ||
+      typeof message.goal !== "string" || message.goal.length > 80) return null;
+  return { emoji: message.emoji, goal: message.goal };
 }
 
 function readRematchId(message) {
@@ -34,6 +41,7 @@ const MATCH_MODE_NAMES = {
   bot: "1v1 Computer Rival",
   local: "1v1 Local Controllers",
   bot2v2: "2v2 Bot Match",
+  boomerang: "Boomerang 1v1v1",
   local2v2: "2v2 Local / Phone Controllers",
 };
 
@@ -128,6 +136,10 @@ function createMatchStats(slots, pitch, ballRadius) {
       player.boost += boost;
       player.distance += Math.hypot(dx, dy);
     },
+    trioGoal(slot, defender) {
+      if (lastTouch?.slot === defender) players[defender].ownGoals++;
+      if (slot) players[slot].goals++;
+    },
     impact(car, ball, vxBefore, vyBefore, impulse) {
       if (impulse < 6) return false;
       let saved = false;
@@ -147,6 +159,12 @@ function createMatchStats(slots, pitch, ballRadius) {
         contact.counted = elapsed;
         contact.x = x;
         contact.y = y;
+      }
+      if (slots.length === 3) {
+        if (lastTouch?.slot !== slot) ball.previous = lastTouch?.slot;
+        lastTouch = { slot };
+        ball.last = slot;
+        return false;
       }
       const direction = team === "blue" ? 1 : -1;
       const samePlayer = lastTouch?.slot === slot;
@@ -1079,6 +1097,11 @@ function startBrowserGame() {
     orange2: "#FF9B24",
   };
   const CAR_COLOR_PROFILES = {
+    boomerang: {
+      slots: ["blue", "blue2", "orange"],
+      defaults: { blue: "#2587FF", blue2: "#FF8524", orange: "#21ED86" },
+      storageKey: "turbo-arena-car-colors-boomerang",
+    },
     "1v1": {
       slots: ["blue", "orange"],
       defaults: { blue: DEFAULT_2V2_COLORS.blue, orange: DEFAULT_2V2_COLORS.orange },
@@ -1109,11 +1132,11 @@ function startBrowserGame() {
     ["Copper", "#AD5839"],
   ];
   const slotTeam = (s) => (s.startsWith("orange") ? "orange" : "blue");
-  const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
-  const carFormat = (mode) => (is2v2Mode(mode) ? "2v2" : "1v1");
+  const is2v2Mode = (m) => m === "boomerang" || m === "bot2v2" || m === "local2v2";
+  const carFormat = (mode) => mode === "boomerang" ? mode : (is2v2Mode(mode) ? "2v2" : "1v1");
   const playerId = (s, format) => (format === "1v1" && s === "orange" ? "P2" : PLAYER_ID[s]);
-  const isLocalMode = (m) => m === "local" || m === "local2v2";
-  const VALID_MODES = ["bot", "local", "bot2v2", "local2v2"];
+  const isLocalMode = (m) => m === "boomerang" || m === "local" || m === "local2v2";
+  const VALID_MODES = ["boomerang", "bot", "local", "bot2v2", "local2v2"];
   const VALID_DIFFICULTIES = ["easy", "normal", "hard", "expert", "rookie", "pro", "elite"];
   const DIFF_ALIAS = { rookie: "easy", pro: "normal", elite: "expert" };
   function normalizeDifficulty(v) {
@@ -1239,6 +1262,7 @@ function startBrowserGame() {
   const audioManager = new AudioManager(isPad);
   const arenas = isPad ? null : new ArenaManager();
   const carColorsByFormat = {
+    boomerang: loadCarColors(CAR_COLOR_PROFILES.boomerang),
     "1v1": loadCarColors(CAR_COLOR_PROFILES["1v1"]),
     "2v2": loadCarColors(CAR_COLOR_PROFILES["2v2"]),
   };
@@ -1507,13 +1531,14 @@ function startBrowserGame() {
 
     refreshCarEditor = (online = false) => {
       const format = currentFormat();
-      const profile = CAR_COLOR_PROFILES[format];
+      const isTrio = (isPad ? remoteState?.mode : matchMode) === "boomerang";
+      const profile = isTrio ? { slots: trioSlots } : CAR_COLOR_PROFILES[format];
+      if (!isPad && !profile.slots.includes(selected)) selected = profile.slots[0];
       if (shownFormat !== format) {
         shownFormat = format;
         shownColor = null;
         pending = null;
         status.textContent = "";
-        if (!isPad && !profile.slots.includes(selected)) selected = profile.slots[0];
       }
       const colors = currentColors(format);
       const color = colors[selected];
@@ -1558,9 +1583,10 @@ function startBrowserGame() {
         player.textContent = isPad ? "▾ Your car · " + label : label;
         const side = slotTeam(selected);
         team.dataset.team = side;
-        team.textContent = side === "blue" ? "Blue team" : "Orange team";
         showColor(color);
       }
+      team.textContent = isTrio ? (home[selected] || "Spectator") :
+        slotTeam(selected) === "blue" ? "Blue team" : "Orange team";
       for (const [s, button] of slotButtons) {
         button.hidden = !profile.slots.includes(s);
         if (button.hidden) continue;
@@ -1705,6 +1731,8 @@ function startBrowserGame() {
     const team = slotTeam(slot);
     const name = padPrefs.name || cleanName(remoteState?.names?.[slot]);
     setText("padUsername", name || "Player " + label.slice(1));
+    if (remoteState?.mode === "boomerang")
+      return setText("padTeam", home[slot] ? label + " · " + home[slot] : "Spectator");
     setText("padTeam", label + " · " + (active ? teamName(team) + " Team" : "2v2 slot"));
   }
 
@@ -2037,6 +2065,7 @@ function startBrowserGame() {
   function connection() {
     if (isPad) {
       const online = Date.now() - lastGame < 2200;
+      if (!online) reactions.hidden = true;
       if (!online && lastGame) {
         lastGame = 0;
         clearInput();
@@ -2052,10 +2081,13 @@ function startBrowserGame() {
       if (!$("padSettingsModal").hidden) syncPadSetup(online);
       if (!remoteState) return;
       $("padDeck").classList.toggle("low-effects", remoteState.graphics === "low");
+      const three = remoteState.mode === "boomerang";
+      $("remoteBlue").previousElementSibling.textContent = three ? "P1" : "Blue";
+      $("remoteOrange").previousElementSibling.textContent = three ? "P3" : "Orange";
       syncPadScore("remoteBlue", remoteState.blue);
       syncPadScore("remoteOrange", remoteState.orange);
       setText("remoteTime", fmt(remoteState.time));
-      setText("padClockLabel", remoteState.overtime ? "OT" : "Time");
+      setText("padClockLabel", remoteState.mode === "boomerang" ? "P2 · " + remoteState.topScore : remoteState.overtime ? "OT" : "Time");
       return;
     }
 
@@ -2063,7 +2095,7 @@ function startBrowserGame() {
     const two = is2v2Mode($("mode")?.value || matchMode);
     for (const s of ALL_SLOTS) {
       const online = live(s);
-      if (online) connected++;
+      if (online && (!trio() || s !== "orange2")) connected++;
       const dot = $(s + "Dot");
       const conn = $(s + "Conn");
       if (dot) dot.classList.toggle("online", online);
@@ -2072,7 +2104,7 @@ function startBrowserGame() {
       if (qrDot) qrDot.classList.toggle("online", online);
     }
     document.querySelectorAll('[data-p2="true"]').forEach((el) => {
-      el.hidden = !two && !live("blue2") && !live("orange2");
+      el.hidden = trio() ? !!el.querySelector("#orange2Dot") : !two && !live("blue2") && !live("orange2");
     });
     $("dot").classList.toggle("online", connected > 0);
     $("connection").textContent =
@@ -2081,6 +2113,40 @@ function startBrowserGame() {
         : connected === 1
           ? "1 controller connected"
           : connected + " controllers connected";
+  }
+
+  let reactionId = "", goalSerial = 0, reactionEnd = 0, sentGoal = "";
+  const reacted = new Set();
+  const reactions = element("div", "goal-reactions");
+  reactions.hidden = true;
+  (isPad ? $("padDeck") : document.querySelector(".gamepanel")).append(reactions);
+  if (isPad) {
+    for (const emoji of taunts) {
+      const button = element("button", "", emoji);
+      button.type = "button";
+      button.onclick = () => {
+        const goal = remoteState?.reactionId;
+        if (!goal || sentGoal === goal) return;
+        post("action", { action: "reaction", goal, emoji });
+        sentGoal = goal;
+        reactions.hidden = true;
+      };
+      reactions.append(button);
+    }
+  }
+  function showReaction(s, message) {
+    const data = readReaction(message);
+    if (!data || !reactionId || data.goal !== reactionId || performance.now() >= reactionEnd ||
+        reacted.has(s) || !activeSlots().includes(s)) return;
+    reacted.add(s);
+    const label = playerId(s, carFormat(matchMode));
+    const chip = element("span", "", (slotNames[s] || label) + " " + data.emoji);
+    reactions.append(chip);
+    reactions.hidden = false;
+    setTimeout(() => {
+      chip.remove();
+      reactions.hidden = !reactions.childElementCount;
+    }, 2100);
   }
 
   function receive(message, network = false) {
@@ -2096,6 +2162,10 @@ function startBrowserGame() {
         lastGame = now;
         formatChanged = carFormat(message.state?.mode) !== carFormat(remoteState?.mode);
         remoteState = message.state;
+        const goal = remoteState?.reactionId;
+        const eligible = remoteState?.mode === "boomerang" ? trioSlots :
+          CAR_COLOR_PROFILES[carFormat(remoteState?.mode)].slots;
+        reactions.hidden = !goal || goal === sentGoal || !eligible.includes(slot);
         connDirty = true;
       } else if (message.type === "hello") {
         lastGame = now;
@@ -2187,6 +2257,8 @@ function startBrowserGame() {
       sendState(true);
       isNew = true;
     } else if (message.type === "action") {
+      if (message.action === "reaction" && message.role === "controller" && peer.slot === message.slot)
+        showReaction(peer.slot, message);
       if (message.action === "settings" && ALL_SLOTS.includes(peer.slot) &&
           typeof message.name === "string") {
         const name = cleanName(message.name);
@@ -2209,7 +2281,7 @@ function startBrowserGame() {
         if (
           edit?.format === format &&
           peer.slot === message.slot &&
-          CAR_COLOR_PROFILES[format].slots.includes(peer.slot)
+          activeSlots().includes(peer.slot)
         ) {
           const colors = carColorsByFormat[format];
           const conflict = carColorConflict(colors, peer.slot, edit.color);
@@ -2585,8 +2657,8 @@ function startBrowserGame() {
             );
           } else if (data.type === "action" && kind === "ctrl" &&
                      slotConns.get(peerSlot)?.ctrl === conn &&
-                     ["settings", "rematch-request"].includes(data.action)) {
-            const fields = data.action === "settings"
+                     ["settings", "rematch-request", "reaction"].includes(data.action)) {
+            const fields = data.action === "reaction" ? readReaction(data) : data.action === "settings"
               ? (typeof data.name === "string" ? { name: cleanName(data.name) } : null)
               : (readRematchId(data) ? { resultId: data.resultId } : null);
             if (fields) receive(
@@ -2957,6 +3029,7 @@ function startBrowserGame() {
       ],
     },
   };
+  ARENAS.boomerang = { ...ARENAS["2v2"], CY: 263 };
   let W = 960,
     H = 540,
     L = 82,
@@ -3007,7 +3080,12 @@ function startBrowserGame() {
   let calloutTimer = null;
   const matchHumanSlots = new Set();
   const rematchRequests = new Set();
-  const activeSlots = () =>
+  const trio = () => matchMode === "boomerang";
+  const trioSlots = CAR_COLOR_PROFILES.boomerang.slots;
+  let topScore = 0;
+  const scoreOf = s => s === "blue" ? blue : s === "orange" ? orange : topScore;
+  const trioBoard = () => trioSlots.map(s => PLAYER_ID[s] + " " + scoreOf(s)).join("   /   ");
+  const activeSlots = () => trio() ? trioSlots :
     CAR_COLOR_PROFILES[carFormat(matchMode)].slots;
   const isBotSlot = (s) => {
     if (live(s)) return false;
@@ -3154,7 +3232,7 @@ function startBrowserGame() {
     ballCanvas = off;
   }
   function applyArena(two) {
-    const a = ARENAS[two ? "2v2" : "1v1"];
+    const a = trio() ? ARENAS.boomerang : ARENAS[two ? "2v2" : "1v1"];
     W = a.W;
     H = a.H;
     L = a.L;
@@ -3213,6 +3291,8 @@ function startBrowserGame() {
       state: {
         phase,
         mode: matchMode,
+        topScore,
+        reactionId: performance.now() < reactionEnd ? reactionId : "",
         difficulty,
         graphics,
         sound: !audioManager.prefs.muted,
@@ -3292,6 +3372,7 @@ function startBrowserGame() {
     );
   }
   function hud() {
+    if (trio()) setText("matchLabel", "P2 · RIGHT  " + topScore);
     setText("blueScore", String(blue));
     setText("orangeScore", String(orange));
     setText("clock", overtime ? "OT " + fmt(time) : fmt(time));
@@ -3310,7 +3391,7 @@ function startBrowserGame() {
       "blueBoost",
       "blueBoostTag",
       "blueBoostEta",
-      two ? [carBySlot("blue"), carBySlot("blue2")] : [carBySlot("blue")],
+      two && !trio() ? [carBySlot("blue"), carBySlot("blue2")] : [carBySlot("blue")],
     );
     updateBoostMeter(
       "orangeBoostBox",
@@ -3318,7 +3399,7 @@ function startBrowserGame() {
       "orangeBoost",
       "orangeBoostTag",
       "orangeBoostEta",
-      two ? [carBySlot("orange"), carBySlot("orange2")] : [carBySlot("orange")],
+      two && !trio() ? [carBySlot("orange"), carBySlot("orange2")] : [carBySlot("orange")],
     );
   }
   function updatePerfHud(now) {
@@ -3375,6 +3456,16 @@ function startBrowserGame() {
   function resetPitch() {
     applyArena(is2v2Mode(matchMode));
     cars = activeSlots().map(makeCar);
+    if (trio()) {
+      pads = [];
+      for (const edge of arms) {
+        pads.push({ x: CX + edge.x * 231, y: CY + edge.y * 231, cd: 0 });
+        Object.assign(carBySlot(edge.slot), {
+          x: CX + edge.x * 182, y: CY + edge.y * 182,
+          a: Math.atan2(-edge.y, -edge.x)
+        });
+      }
+    }
     ball = { x: CX, y: CY, vx: 0, vy: 0 };
     pads.forEach((p) => (p.cd = 0));
     particles = [];
@@ -3399,8 +3490,9 @@ function startBrowserGame() {
     const m = matchMode;
     const two = is2v2Mode(m);
     const orangeId = playerId("orange", carFormat(m));
-    setText("orangePeerLabel", "Orange " + orangeId);
-    setText("orangePairSlot", "Orange / Player " + orangeId.slice(1));
+    setText("blue2PeerLabel", trio() ? "Right P2" : "Blue P2");
+    setText("orangePeerLabel", trio() ? "Bottom P3" : "Orange " + orangeId);
+    setText("orangePairSlot", trio() ? "Bottom / Player 3" : "Orange / Player " + orangeId.slice(1));
     if (activeTournamentMatch) {
       $("orangeName").textContent = (activeTournamentMatch.orangeName || "RIVAL").toUpperCase();
       $("matchLabel").textContent = activeTournamentMatch.matchLabel || "TOURNAMENT";
@@ -3408,6 +3500,12 @@ function startBrowserGame() {
         $("blueScore").previousElementSibling.textContent =
           (activeTournamentMatch.blueName || "YOU").toUpperCase();
       }
+      return;
+    }
+    if (trio()) {
+      $("blueScore").previousElementSibling.textContent = "P1 · LEFT";
+      $("orangeName").textContent = "P3 · BOTTOM";
+      setText("matchLabel", "P2 · RIGHT  " + topScore);
       return;
     }
     const blueName = !two && slotNames.blue ? slotNames.blue.toUpperCase() : "";
@@ -3486,7 +3584,8 @@ function startBrowserGame() {
     matchHumanSlots.clear();
     for (const s of activeSlots()) if (!isBotSlot(s)) matchHumanSlots.add(s);
     matchStats = createMatchStats(activeSlots(), ARENAS[carFormat(matchMode)], BR);
-    blue = orange = 0;
+    topScore = blue = orange = 0;
+    reactionId = "";
     overtime = false;
     updateModeLabels();
     $("overlay").hidden = true;
@@ -3525,6 +3624,17 @@ function startBrowserGame() {
     if (!matchStats || phase === "over") return;
     phase = "over";
     announce("");
+    if (trio()) {
+      const high = Math.max(blue, orange, topScore);
+      const leaders = trioSlots.filter(s => scoreOf(s) === high);
+      const title = leaders.length === 1 ? PLAYER_ID[leaders[0]] + " wins!" : "Draw";
+      lockSetup(false);
+      $("pause").disabled = true;
+      overlay("BOOMERANG", title, trioBoard(), "Play again");
+      hud();
+      sendState(true);
+      return;
+    }
     const winner = blue === orange ? null : blue > orange ? "blue" : "orange";
     const players = matchStats.snapshot(resultIdentity);
     finalResult = {
@@ -3563,8 +3673,25 @@ function startBrowserGame() {
   }
   function scoreGoal(team) {
     if (phase !== "playing") return;
-    team === "blue" ? blue++ : orange++;
-    const outcome = matchStats.goal(team);
+    let outcome;
+    if (trio()) {
+      const defender = team;
+      team = ball.last === defender ? ball.previous : ball.last;
+      matchStats.trioGoal(team, defender);
+      outcome = ball.last === defender ? "own" : "scored";
+      if (team === "blue2") topScore++;
+    } else outcome = matchStats.goal(team);
+    if (team === "blue") blue++;
+    if (team === "orange") orange++;
+    reactionId = id + "-" + matchSequence + "-" + ++goalSerial;
+    reacted.clear();
+    setTimeout(() => {
+      if (reactionId && performance.now() >= reactionEnd) {
+        reactionId = "";
+        sendState(true);
+      }
+    }, 5100);
+    reactionEnd = performance.now() + 5000;
     phase = "goal";
     goalWait = 2;
     shake = 12;
@@ -3574,12 +3701,12 @@ function startBrowserGame() {
     burst(ball.x, ball.y, theme.accent, 49, 260, theme.id);
     burst(ball.x, ball.y, theme.light, 26, 310, theme.id);
     announce(
-      team.toUpperCase() + " GOAL!",
-      team === "blue" ? "#49e4ff" : "#ff9a51",
+      !team ? "OWN GOAL · NO POINT" : (trio() ? PLAYER_ID[team] : team.toUpperCase()) + " GOAL!",
+      trio() && team ? carColorsByFormat.boomerang[team] : TEAM_COLOR[team],
     );
     audioManager.play(outcome === "own" ? "ownGoal" : "goal", pitchPan(ball.x));
     audioManager.react(1);
-    const first = blue + orange === 1;
+    const first = blue + orange + topScore === 1;
     if (outcome === "own" || overtime || first) {
       const call = overtime ? "Golden goal!" : outcome === "own" ? "Own goal!" : "First goal!";
       matchCallout(call, 6, 1500, true);
@@ -4203,7 +4330,8 @@ function startBrowserGame() {
     c.x += c.vx * dt;
     c.y += c.vy * dt;
 
-    if (!clampToCorner(c, CR, 0.45)) {
+    if (trio()) containTrio(c, CR);
+    else if (!clampToCorner(c, CR, 0.45)) {
       if (c.x < L + CR || c.x > R - CR) {
         wallImpact(c, Math.abs(c.vx));
         c.x = clamp(c.x, L + CR, R - CR);
@@ -4389,6 +4517,7 @@ function startBrowserGame() {
     if (phase === "goal") {
       goalWait -= dt;
       if (goalWait <= 0) {
+        if (trio()) return time <= 0 ? finish() : kickoff();
         const mustFinish =
           overtime &&
           (blue !== orange || !activeTournamentMatch?.isKnockout);
@@ -4435,13 +4564,16 @@ function startBrowserGame() {
     ball.vx *= Math.exp(-0.4 * dt);
     ball.vy *= Math.exp(-0.4 * dt);
     for (const c of cars) collide(c, ball, CR, BR, 0.88, 3.4, 1, true);
+    if (trio()) for (const c of cars) containTrio(c, CR);
     const bs = Math.hypot(ball.vx, ball.vy);
     if (bs > 720) {
       ball.vx *= 720 / bs;
       ball.vy *= 720 / bs;
     }
-    ballWalls();
+    if (trio()) containTrio(ball, BR);
+    else ballWalls();
     if (phase === "playing" && time <= 0) {
+      if (trio()) return finish();
       const tourNeedsGoal =
         activeTournamentMatch?.isKnockout ||
         (activeTournamentMatch && activeTournamentMatch.tiebreak === "overtime");
@@ -4494,10 +4626,11 @@ function startBrowserGame() {
   }
   function drawField() {
     const cacheKey = arenas.active + ":" + W + ":" + arenas.quality(graphics);
-    if (!bgCanvas || bgCacheKey !== cacheKey) {
+    if (trio()) drawTrio();
+    else if (!bgCanvas || bgCacheKey !== cacheKey) {
       buildBgCache(cacheKey);
     }
-    ctx.drawImage(bgCanvas, 0, 0);
+    if (!trio()) ctx.drawImage(bgCanvas, 0, 0);
     const useGlow = arenas.quality(graphics) === "high";
     for (let i = 0; i < pads.length; i++) {
       const p = pads[i];
@@ -4788,7 +4921,185 @@ function startBrowserGame() {
       ctx.fillRect(c.x - 15, c.y + 23, 30 * (1 - c.cool / DASH_COOLDOWN), 2);
     }
   }
+  const home = { blue: "LEFT", blue2: "RIGHT", orange: "BOTTOM" };
+  const reach = 350, halfWidth = 86, mouth = 54;
+  const arms = ["blue2", "orange", "blue"].map((slot, i) => {
+    const angle = -Math.PI / 6 + i * TAU / 3;
+    return { slot, angle, x: Math.cos(angle), y: Math.sin(angle) };
+  });
+  // Clockwise outline shared by the pitch, goal mouths and collision segments.
+  const outline = arms.flatMap(({x, y, slot}) => [
+    [74, -halfWidth], [reach-18, -halfWidth], [reach, -halfWidth+18],
+    [reach, -mouth, slot], [reach, mouth], [reach, halfWidth-18],
+    [reach-18, halfWidth], [74, halfWidth]
+  ].map(([u,v,goal]) => ({ x: u*x-v*y, y: u*y+v*x, goal })));
+  const walls = outline.map((p,i) => {
+    const q = outline[(i+1)%outline.length];
+    const dx = q.x-p.x, dy = q.y-p.y;
+    return { ...p, dx, dy, length2: dx*dx+dy*dy };
+  });
+
+  function containTrio(e, radius) {
+    // Nearest points on finite segments also cover the re-entrant corners.
+    for (let pass=0; pass<3; pass++) {
+      let contact = false;
+      for (const w of walls) {
+        const x = e.x-CX-w.x, y = e.y-CY-w.y;
+        const t = clamp((x*w.dx+y*w.dy)/w.length2,0,1);
+        const dx = x-t*w.dx, dy = y-t*w.dy;
+        const d2 = dx*dx+dy*dy;
+        if (d2 >= radius*radius) continue;
+        if (w.goal && e === ball && Math.min(t,1-t)*2*mouth >= radius)
+          return scoreGoal(w.goal);
+        const d = Math.sqrt(d2);
+        const inside = t === 0 || t === 1 || w.dx*y-w.dy*x >= 0;
+        const nx = inside && d ? dx/d : -w.dy/Math.sqrt(w.length2);
+        const ny = inside && d ? dy/d : w.dx/Math.sqrt(w.length2);
+        const push = radius - (dx*nx+dy*ny) + .001;
+        e.x += nx*push;
+        e.y += ny*push;
+        contact = true;
+        const speed = -(e.vx*nx+e.vy*ny);
+        if (speed <= 0) continue;
+        wallImpact(e,speed);
+        const impulse = speed*(e===ball ? 1.86 : 1.45);
+        e.vx += nx*impulse;
+        e.vy += ny*impulse;
+      }
+      if (!contact) break;
+    }
+  }
+
+  function drawTrio() {
+    ctx.save();
+    ctx.fillStyle = "#030b18";
+    ctx.fillRect(-20,-20,W+40,H+40);
+    ctx.translate(CX,CY);
+    const path = new Path2D();
+    for (const p of outline) path.lineTo(p.x,p.y);
+    path.closePath();
+    for (const width of [148,132,104,86,60,36,16]) {
+      ctx.lineWidth = width;
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = width % 4 ? "#081529" : "#112641";
+      ctx.stroke(path);
+      ctx.lineWidth = width-4;
+      ctx.strokeStyle = "#071324";
+      ctx.stroke(path);
+    }
+    ctx.save();
+    ctx.clip(path);
+    const floor = ctx.createRadialGradient(0,0,10,0,0,365);
+    floor.addColorStop(0,"#14545a");
+    floor.addColorStop(1,"#062638");
+    ctx.fillStyle = floor;
+    ctx.fill(path);
+    for (const arm of arms) {
+      ctx.save();
+      ctx.rotate(arm.angle);
+      ctx.fillStyle = "#bbffff09";
+      for (let x=74;x<reach;x+=64) ctx.fillRect(x,-halfWidth,32,halfWidth*2);
+      line(55,0,reach-73,0,"#dbffff99",1.5);
+      line(reach-73,-halfWidth,reach-73,halfWidth,"#dbffffbb",2);
+      ctx.restore();
+    }
+    circle(0,0,55,null,"#dcffffdd",2);
+    ctx.restore();
+    ctx.strokeStyle = "#bde3ff";
+    ctx.lineWidth = 4;
+    ctx.shadowColor = arenas.theme.accent;
+    ctx.shadowBlur = graphics === "low" ? 0 : 9;
+    ctx.stroke(path);
+    for (const arm of arms) {
+      const color = carColorsByFormat.boomerang[arm.slot];
+      ctx.save();
+      ctx.rotate(arm.angle);
+      ctx.translate(reach,0);
+      ctx.shadowColor = color;
+      ctx.fillStyle = color+"55";
+      ctx.fillRect(0,-mouth,16,2*mouth);
+      for (let y=-mouth;y<=mouth;y+=9) line(0,y,16,y,color,1);
+      for (let x=4;x<=16;x+=4) line(x,-mouth,x,mouth,color,1);
+      line(0,-mouth,0,mouth,color,7);
+      line(0,-mouth,0,mouth,"white",2);
+      for (const sign of [-1,1]) circle(0,sign*mouth,4,"white");
+      ctx.restore();
+      const x = arm.x*502 + (arm.slot==="orange" ? 169 : 0);
+      const y = arm.slot==="orange" ? 290 : -132;
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 20px system-ui";
+      ctx.fillText(PLAYER_ID[arm.slot]+"   "+scoreOf(arm.slot),x,y);
+      ctx.fillStyle = color;
+      ctx.fillRect(x-50,y+9,carBySlot(arm.slot).boost,4);
+    }
+    ctx.restore();
+  }
+
+  const skins = {
+    Cosmic: ["#4420ae","#f1aaff",12],
+    "Black Hole": ["#02010b","#ffb458",2],
+    Magma: ["#a51e09","#ffdb52",5],
+    Frost: ["#187fae","#cdffff",6],
+    Volt: ["#025542","#baff37",3],
+    Prism: ["#792bc0","#ff99ee",8],
+    Solar: ["#ff751a","#fff5ac",14],
+  };
+  function drawSkin(style) {
+    const [base, glow, count] = skins[style];
+    const t = motionQuery.matches ? 0 : performance.now() / 650;
+    ctx.save();
+    ctx.translate(ball.x,ball.y);
+    ctx.scale(BR,BR);
+    ctx.rotate(t);
+    ctx.shadowColor = glow;
+    ctx.shadowBlur = graphics === "low" ? 0 : 12;
+    const fill = ctx.createRadialGradient(-.32,-.35,0,0,0,1);
+    fill.addColorStop(0,style === "Black Hole" ? base : glow);
+    fill.addColorStop(.68,base);
+    fill.addColorStop(1,"#090924");
+    circle(0,0,1,fill,glow,.11);
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = .1;
+    ctx.strokeStyle = ctx.fillStyle = glow;
+    for (let i=0; i<count; i++) {
+      ctx.rotate(TAU/count);
+      const wave = Math.sin(t*3+i);
+      ctx.beginPath();
+      switch (style) {
+        case "Black Hole":
+          ctx.ellipse(0,0,1.55,.34+.09*wave,0,0,Math.PI);
+          break;
+        case "Cosmic":
+          circle(.44+i*.082,0,.075+.03*wave,"white");
+          continue;
+        case "Magma":
+          ctx.moveTo(.12,0); ctx.lineTo(.46,.2*wave);
+          ctx.lineTo(.6,-.23); ctx.lineTo(.98,0);
+          break;
+        case "Volt":
+          ctx.moveTo(-.1,0); ctx.lineTo(.65,.24*wave);
+          ctx.lineTo(.4,-.29); ctx.lineTo(1.33,.19*wave);
+          break;
+        case "Frost":
+          ctx.moveTo(0,0); ctx.lineTo(1.1,0);
+          ctx.moveTo(.8,-.24); ctx.lineTo(.55,0); ctx.lineTo(.8,.24);
+          break;
+        case "Prism":
+          ctx.moveTo(0,0); ctx.arc(0,0,.94,0,TAU/count);
+          ctx.fillStyle = "hsl("+(i*45+t*70)+" 95% 65%)";
+          ctx.fill();
+          continue;
+        case "Solar":
+          ctx.moveTo(.84,0); ctx.lineTo(1.26+.18*wave,.1);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   function drawBall() {
+    const style = $("ballStyle").value;
+    if (skins[style]) return drawSkin(style);
     if (!ballCanvas) buildBallCache();
     circle(ball.x + 3, ball.y + 5, BR, "#05101999");
     const half = ballCanvas.width / 2;
@@ -4829,7 +5140,7 @@ function startBrowserGame() {
     arenas.drawEffects(ctx, ARENAS[carFormat(matchMode)], lastFrame, graphics, motionQuery.matches);
     const format = carFormat(matchMode);
     const colors = carColorsByFormat[format];
-    const currentSlot = currentPlayerSlot(CAR_COLOR_PROFILES[format].slots);
+    const currentSlot = currentPlayerSlot(activeSlots());
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
       drawCar(car, colors[car.slot], playerId(car.slot, format), currentSlot);
@@ -5369,7 +5680,8 @@ function startBrowserGame() {
     phase = "ready";
     priorPhase = "playing";
     overtime = false;
-    blue = orange = 0;
+    topScore = blue = orange = 0;
+    reactionId = "";
     time = syncDurationSelect($("duration"), matchMode);
     if (arenas.selected !== "random") arenas.active = arenas.selected;
     updateArenaLabel();
@@ -7009,6 +7321,16 @@ function startBrowserGame() {
         $("duration").value,
       );
       if (phase === "ready" || phase === "over") {
+        if (phase === "over" && trio()) {
+          phase = "ready";
+          overlay("TURBO ARENA", "Ready?", "Choose your match settings.", "Kick off");
+        }
+        if (phase === "ready") {
+          topScore = blue = orange = 0;
+          $("overlayText").textContent = nextMode === "boomerang"
+            ? "Defend your own goal. P1 left, P2 right, P3 bottom. Score in either rival goal."
+            : "Hit the ball with your car. Boost past your rival. Score in the orange goal.";
+        }
         matchMode = nextMode;
         if (phase === "ready") time = nextDur;
         updateModeLabels();
@@ -7104,7 +7426,7 @@ function startBrowserGame() {
       const opt = options[network.selectedIndex];
       if (!opt) return;
       for (const s of ALL_SLOTS) {
-        if (!opt[s]) continue;
+        if (!opt[s] || (trio() && !trioSlots.includes(s))) continue;
         const card = document.createElement("div");
         card.className = "qr-card qr-" + s;
         const head = document.createElement("div");
@@ -7113,7 +7435,8 @@ function startBrowserGame() {
         dot.id = "qrDot-" + s;
         dot.classList.toggle("online", live(s));
         const txt = document.createElement("span");
-        txt.textContent = PLAYER_ID[s] + " · " + slotTeam(s).toUpperCase();
+        txt.textContent = trio() ? PLAYER_ID[s] + " · " + home[s] : PLAYER_ID[s] + " · " + slotTeam(s).toUpperCase();
+        if (trio()) head.style.color = carColorsByFormat.boomerang[s];
         head.append(dot, txt);
         const img = document.createElement("img");
         img.src = opt[s].qr;
@@ -7129,6 +7452,10 @@ function startBrowserGame() {
       $("copyNotice").textContent = "";
     }
     syncQrLayout = (forceAll) => {
+      team.querySelector('[value="orange2"]').disabled = trio();
+      if (trio() && team.value === "orange2") team.value = "blue";
+      team.querySelector('[value="blue2"]').textContent = trio() ? "Right / Player 2" : "Blue / Player 2 (2v2)";
+      updateQr();
       if (typeof forceAll === "boolean") showAll = forceAll;
       else if (is2v2Mode($("mode").value)) showAll = true;
       $("singleQrWrap").hidden = showAll;
@@ -7136,11 +7463,10 @@ function startBrowserGame() {
       toggleBtn.setAttribute("aria-pressed", String(showAll));
       toggleBtn.textContent = showAll
         ? "Show single large QR"
-        : "Show all 4 QR codes (2v2)";
+        : trio() ? "Show all 3 QR codes" : "Show all 4 QR codes (2v2)";
     };
     toggleBtn.onclick = () => syncQrLayout(!showAll);
     if (options.length) {
-      updateQr();
       $("phonePairing").hidden = false;
     }
     syncQrLayout();
@@ -7925,7 +8251,10 @@ function startLanHost() {
       return;
     }
     const from = { id, role: "controller", slot: role };
-    if (message.type === "action" && message.action === "rematch-request") {
+    if (message.type === "action" && message.action === "reaction") {
+      const fields = readReaction(message);
+      if (fields) deliver("game", { ...from, type: "action", action: "reaction", ...fields });
+    } else if (message.type === "action" && message.action === "rematch-request") {
       const resultId = readRematchId(message);
       if (resultId) deliver("game", { ...from, type: "action", action: "rematch-request", resultId });
     } else if (message.type === "action" && message.action === "car-color") {
