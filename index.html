@@ -265,8 +265,8 @@
                 ><select id="pairTeam">
                   <option value="blue">Blue / Player 1</option>
                   <option value="blue2">Blue / Player 2 (2v2)</option>
-                  <option value="orange">Orange / Player 1</option>
-                  <option value="orange2">Orange / Player 2 (2v2)</option>
+                  <option id="orangePairSlot" value="orange">Orange / Player 2</option>
+                  <option value="orange2">Orange / Player 4 (2v2)</option>
                 </select>
                 <img
                   id="phoneQr"
@@ -303,10 +303,10 @@
               <i id="blue2Dot"></i> Blue P2 <b id="blue2Conn">Offline</b>
             </div>
             <div class="peer">
-              <i id="orangeDot"></i> Orange P1 <b id="orangeConn">Offline</b>
+              <i id="orangeDot"></i> <span id="orangePeerLabel">Orange P2</span> <b id="orangeConn">Offline</b>
             </div>
             <div class="peer" data-p2="true" hidden>
-              <i id="orange2Dot"></i> Orange P2 <b id="orange2Conn">Offline</b>
+              <i id="orange2Dot"></i> Orange P4 <b id="orange2Conn">Offline</b>
             </div>
           </section>
           <section class="panel side">
@@ -352,7 +352,7 @@
           </section>
           <section id="gameCarCustomization" class="panel side car-customization" aria-labelledby="gameCarTitle">
             <h2 id="gameCarTitle">Car Customization</h2>
-            <p class="hint">Choose how each car looks in 2v2 matches.</p>
+            <p class="hint">1v1 and 2v2 matches have separate color settings.</p>
           </section>
           <section class="panel side">
             <p class="eyebrow">03 / CONTROLS</p>
@@ -593,7 +593,7 @@
 
           <section id="padCarCustomization" class="car-customization" aria-labelledby="padCarTitle">
             <h2 id="padCarTitle">Car Customization</h2>
-            <p class="hint">Choose your assigned car’s color for 2v2.</p>
+            <p class="hint">Choose your assigned car’s color for this match format.</p>
           </section>
 
           <p class="pad-sec-label">MATCH SETUP</p>

@@ -11,13 +11,14 @@ function normalizeCarColor(raw) {
 
 function readCarColorEdit(message) {
   const color = normalizeCarColor(message.color);
-  const request = message.request;
+  const { request, format } = message;
   if (
     color &&
+    (format === "1v1" || format === "2v2") &&
     typeof request === "string" &&
     /^[a-z0-9]{1,16}-\d{1,10}$/.test(request)
   ) {
-    return { color, request };
+    return { color, request, format };
   }
   return null;
 }
@@ -28,12 +29,6 @@ function startBrowserGame() {
   const fragment = new URLSearchParams(location.hash.slice(1));
   const ALL_SLOTS = ["blue", "blue2", "orange", "orange2"];
   const HASH_KEYS = { blue: "b", blue2: "b2", orange: "o", orange2: "o2" };
-  const SLOT_LABEL = {
-    blue: "BLUE P1",
-    blue2: "BLUE P2",
-    orange: "ORANGE P1",
-    orange2: "ORANGE P2",
-  };
   const SLOT_COLOR = {
     blue: "#49e4ff",
     blue2: "#5c7cff",
@@ -42,18 +37,29 @@ function startBrowserGame() {
   };
   const PLAYER_ID = { blue: "P1", blue2: "P2", orange: "P3", orange2: "P4" };
   const TEAM_COLOR = { blue: "#49e4ff", orange: "#ff9a51" };
-  const CAR_COLOR_KEY = "turbo-arena-car-colors";
-  const DEFAULT_CAR_COLORS = {
+  const DEFAULT_2V2_COLORS = {
     blue: "#316BFF",
     blue2: "#00E5FF",
     orange: "#FF364F",
     orange2: "#FF9B24",
   };
+  const CAR_COLOR_PROFILES = {
+    "1v1": {
+      slots: ["blue", "orange"],
+      defaults: { blue: DEFAULT_2V2_COLORS.blue, orange: DEFAULT_2V2_COLORS.orange },
+      storageKey: "turbo-arena-car-colors-1v1",
+    },
+    "2v2": {
+      slots: ALL_SLOTS,
+      defaults: DEFAULT_2V2_COLORS,
+      storageKey: "turbo-arena-car-colors",
+    },
+  };
   const CAR_PALETTE = [
-    ["Electric Blue", DEFAULT_CAR_COLORS.blue],
-    ["Cyan", DEFAULT_CAR_COLORS.blue2],
-    ["Red", DEFAULT_CAR_COLORS.orange],
-    ["Orange", DEFAULT_CAR_COLORS.orange2],
+    ["Electric Blue", DEFAULT_2V2_COLORS.blue],
+    ["Cyan", DEFAULT_2V2_COLORS.blue2],
+    ["Red", DEFAULT_2V2_COLORS.orange],
+    ["Orange", DEFAULT_2V2_COLORS.orange2],
     ["Gold", "#F8E236"],
     ["Lime", "#9BEA49"],
     ["Emerald", "#13C483"],
@@ -69,8 +75,9 @@ function startBrowserGame() {
   ];
   const slotTeam = (s) => (s.startsWith("orange") ? "orange" : "blue");
   const slotColor = (s) => SLOT_COLOR[s] || "#49e4ff";
-  const carPaint = (s, two) => two ? carColors[s] : slotColor(s);
   const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
+  const carFormat = (mode) => (is2v2Mode(mode) ? "2v2" : "1v1");
+  const playerId = (s, format) => (format === "1v1" && s === "orange" ? "P2" : PLAYER_ID[s]);
   const isLocalMode = (m) => m === "local" || m === "local2v2";
   const VALID_MODES = ["bot", "local", "bot2v2", "local2v2"];
   const VALID_DIFFICULTIES = ["rookie", "pro", "elite"];
@@ -140,18 +147,10 @@ function startBrowserGame() {
     phoneSlot ||
     (ALL_SLOTS.includes(params.get("team")) ? params.get("team") : "blue");
   const role = isPad ? "controller" : "game";
-  let carColors = { ...DEFAULT_CAR_COLORS };
-  if (!isPad) {
-    try {
-      const saved = JSON.parse(localStorage.getItem(CAR_COLOR_KEY));
-      const colors = Object.fromEntries(
-        ALL_SLOTS.map((s) => [s, normalizeCarColor(saved?.[s])]),
-      );
-      if (ALL_SLOTS.every((s) => colors[s] && !carColorConflict(colors, s, colors[s]))) {
-        carColors = colors;
-      }
-    } catch {}
-  }
+  const carColorsByFormat = {
+    "1v1": loadCarColors(CAR_COLOR_PROFILES["1v1"]),
+    "2v2": loadCarColors(CAR_COLOR_PROFILES["2v2"]),
+  };
   const carColorReplies = {};
   let refreshCarEditor = () => {};
   let keyboardCar = null;
@@ -221,18 +220,34 @@ function startBrowserGame() {
 
   function carColorConflict(colors, selected, color) {
     const [l, a, b] = colorLab(color);
-    return ALL_SLOTS.find((s) => {
+    return Object.keys(colors).find((s) => {
       if (s === selected || !colors[s]) return false;
       const [otherL, otherA, otherB] = colorLab(colors[s]);
       return Math.hypot(l - otherL, a - otherA, b - otherB) < 0.11;
     }) || null;
   }
 
-  function saveCarColors(colors) {
-    if (ALL_SLOTS.every((s) => carColors[s] === colors[s])) return;
-    carColors = colors;
+  function loadCarColors({ slots, defaults, storageKey }) {
+    if (!isPad) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey));
+        const colors = Object.fromEntries(
+          slots.map((s) => [s, normalizeCarColor(saved?.[s])]),
+        );
+        if (slots.every((s) => colors[s] && !carColorConflict(colors, s, colors[s]))) {
+          return colors;
+        }
+      } catch {}
+    }
+    return { ...defaults };
+  }
+
+  function saveCarColors(format, colors) {
+    const { slots, storageKey } = CAR_COLOR_PROFILES[format];
+    if (slots.every((s) => carColorsByFormat[format][s] === colors[s])) return;
+    carColorsByFormat[format] = colors;
     try {
-      localStorage.setItem(CAR_COLOR_KEY, JSON.stringify(carColors));
+      localStorage.setItem(storageKey, JSON.stringify(colors));
     } catch {}
     refreshCarEditor();
   }
@@ -249,6 +264,7 @@ function startBrowserGame() {
     root.append($("carCustomizationEditor").content.cloneNode(true));
     const get = (selector) => root.querySelector(selector);
     const slots = get(".car-slots");
+    const previewCard = get(".car-preview");
     const preview = get("canvas").getContext("2d");
     const player = get(".car-preview-player");
     const team = get(".car-preview-team");
@@ -262,18 +278,22 @@ function startBrowserGame() {
     const slotButtons = new Map();
     const swatchButtons = new Map();
     let selected = isPad ? slot : "blue";
+    let shownFormat = null;
     let shownColor = null;
     let pending = null;
     let sequence = 0;
     let wasOnline = false;
-    const currentColors = () => (isPad ? remoteState?.carColors : carColors) || DEFAULT_CAR_COLORS;
+    const currentFormat = () => carFormat(isPad ? remoteState?.mode : matchMode);
+    const currentColors = (format) =>
+      (isPad ? remoteState?.carColors : carColorsByFormat[format]) ||
+      CAR_COLOR_PROFILES[format].defaults;
 
     function previewColor(color) {
       preview.clearRect(0, 0, 240, 136);
       preview.save();
       preview.translate(120, 68);
       preview.scale(3, 3);
-      drawCarBody(preview, selected, color, true, true);
+      drawCarBody(preview, selected, color, true);
       preview.restore();
     }
 
@@ -284,20 +304,22 @@ function startBrowserGame() {
         button.setAttribute("aria-pressed", String(color === value));
     }
 
-    function showConflict(conflict) {
-      status.textContent = "Too close to " + PLAYER_ID[conflict] + "’s color. Choose another.";
+    function showConflict(conflict, format) {
+      status.textContent = "Too close to " + playerId(conflict, format) + "’s color. Choose another.";
     }
 
     function commit(color) {
+      if (isPad && controls.disabled) return;
       if (!color) {
         status.textContent = "Enter a six-digit HEX color, such as #316BFF.";
         return;
       }
-      const colors = currentColors();
+      const format = currentFormat();
+      const colors = currentColors(format);
       const conflict = carColorConflict(colors, selected, color);
       if (conflict) {
         showColor(colors[selected]);
-        showConflict(conflict);
+        showConflict(conflict, format);
         return;
       }
       showColor(color);
@@ -306,25 +328,20 @@ function startBrowserGame() {
         return;
       }
       if (isPad) {
-        if (controls.disabled) return;
         const request = id + "-" + ++sequence;
         pending = { request, at: Date.now() };
         controls.disabled = true;
         status.textContent = "Applying color…";
-        post("action", { action: "car-color", color, request });
+        post("action", { action: "car-color", color, request, format });
       } else {
-        saveCarColors({ ...colors, [selected]: color });
-        status.textContent = PLAYER_ID[selected] + " color saved.";
+        saveCarColors(format, { ...colors, [selected]: color });
+        status.textContent = playerId(selected, format) + " color saved.";
         sendState(true);
       }
     }
 
     function pickSlot(s) {
       selected = s;
-      player.textContent = isPad ? "▾ Your car · " + PLAYER_ID[s] : PLAYER_ID[s];
-      const side = slotTeam(s);
-      team.dataset.team = side;
-      team.textContent = side === "blue" ? "Blue team" : "Orange team";
       shownColor = null;
       status.textContent = "";
       refreshCarEditor(wasOnline);
@@ -335,7 +352,6 @@ function startBrowserGame() {
       for (const s of ALL_SLOTS) {
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = PLAYER_ID[s];
         button.onclick = () => pickSlot(s);
         slots.append(button);
         slotButtons.set(s, button);
@@ -372,14 +388,17 @@ function startBrowserGame() {
       commit(normalizeCarColor(hex.value));
     };
     reset.onclick = () => {
-      if (isPad) return commit(DEFAULT_CAR_COLORS[selected]);
-      saveCarColors({ ...DEFAULT_CAR_COLORS });
-      showColor(carColors[selected]);
+      const format = currentFormat();
+      const { defaults } = CAR_COLOR_PROFILES[format];
+      if (isPad) return commit(defaults[selected]);
+      saveCarColors(format, { ...defaults });
+      showColor(defaults[selected]);
       status.textContent = "Default colors restored.";
       sendState(true);
     };
     randomize.onclick = () => {
-      const colors = currentColors();
+      const format = currentFormat();
+      const colors = currentColors(format);
       if (isPad) {
         const color = randomCarColor(colors, selected);
         if (color) commit(color);
@@ -387,28 +406,38 @@ function startBrowserGame() {
         return;
       }
       const next = { ...colors };
-      for (const s of ALL_SLOTS) next[s] = randomCarColor(next, s) || next[s];
-      saveCarColors(next);
+      for (const s of CAR_COLOR_PROFILES[format].slots)
+        next[s] = randomCarColor(next, s) || next[s];
+      saveCarColors(format, next);
       showColor(next[selected]);
       status.textContent = "Car colors randomized.";
       sendState(true);
     };
 
     refreshCarEditor = (online = false) => {
-      const colors = currentColors();
+      const format = currentFormat();
+      const profile = CAR_COLOR_PROFILES[format];
+      if (shownFormat !== format) {
+        shownFormat = format;
+        shownColor = null;
+        pending = null;
+        status.textContent = "";
+        if (isPad) updatePadHeader();
+        else if (!profile.slots.includes(selected)) selected = profile.slots[0];
+      }
+      const colors = currentColors(format);
       const color = colors[selected];
       if (isPad) {
         const chip = $("padCarColor");
-        const showChip = !!remoteState?.carColors && is2v2Mode(remoteState.mode);
-        if (chip.hidden === showChip) {
-          chip.hidden = !showChip;
-          updatePadHeader();
-        }
-        const ready = online && !!remoteState?.carColors;
+        const active = profile.slots.includes(selected);
+        const ready = online && active && !!remoteState?.carColors?.[selected];
+        if (chip.hidden === ready) chip.hidden = !ready;
+        if (previewCard.hidden === active) previewCard.hidden = !active;
+        if (controls.hidden === active) controls.hidden = !active;
         if (pending) {
           const reply = remoteState?.carColorReplies?.[slot];
           if (reply?.request === pending.request) {
-            if (reply.conflict) showConflict(reply.conflict);
+            if (reply.conflict) showConflict(reply.conflict, format);
             else status.textContent = "Car color saved.";
           } else if (ready && Date.now() - pending.at < 2500) {
             return;
@@ -419,21 +448,35 @@ function startBrowserGame() {
           shownColor = null;
         }
         if (controls.disabled === ready) controls.disabled = !ready;
-        if (!ready) status.textContent = "Connect to the arena to edit your color.";
-        else if (!wasOnline) status.textContent = "";
+        if (!ready) {
+          const message = online && !active
+            ? "Your controller slot is available in 2v2 matches."
+            : "Connect to the arena to edit your color.";
+          if (status.textContent !== message) status.textContent = message;
+        } else if (!wasOnline) status.textContent = "";
         wasOnline = ready;
-        if (chip.title !== color) {
+        if (ready && chip.title !== color) {
           chip.style.setProperty("--swatch", color);
           chip.title = color;
           chip.setAttribute("role", "img");
           chip.setAttribute("aria-label", "Your car color " + color);
         }
       }
-      if (shownColor !== color) {
+      if (color && shownColor !== color) {
         shownColor = color;
+        const label = playerId(selected, format);
+        player.textContent = isPad ? "▾ Your car · " + label : label;
+        const side = slotTeam(selected);
+        team.dataset.team = side;
+        team.textContent = side === "blue" ? "Blue team" : "Orange team";
         showColor(color);
       }
       for (const [s, button] of slotButtons) {
+        button.hidden = !profile.slots.includes(s);
+        if (button.hidden) continue;
+        const label = playerId(s, format);
+        button.textContent = label;
+        button.setAttribute("aria-label", "Player " + label.slice(1));
         button.style.setProperty("--swatch", colors[s]);
         button.setAttribute("aria-pressed", String(s === selected));
       }
@@ -564,9 +607,10 @@ function startBrowserGame() {
     } catch {}
   }
   function updatePadHeader() {
-    const base = is2v2Mode(remoteState?.mode)
-      ? PLAYER_ID[slot] + " · " + slotTeam(slot).toUpperCase()
-      : SLOT_LABEL[slot];
+    const format = carFormat(remoteState?.mode);
+    const active = CAR_COLOR_PROFILES[format].slots.includes(slot);
+    const label = active ? playerId(slot, format) : "2V2 SLOT";
+    const base = label + " · " + slotTeam(slot).toUpperCase();
     $("padTeam").textContent = padPrefs.name
       ? padPrefs.name.toUpperCase() + " · " + base
       : base;
@@ -917,12 +961,14 @@ function startBrowserGame() {
     if (!message || message.role === role || message.id === id) return;
     const now = Date.now();
     if (isPad) {
+      let formatChanged = false;
       if (message.type === "ping") {
         socket?.send({ type: "pong", t: message.t, seq: message.seq });
         return;
       }
       if (message.type === "state") {
         lastGame = now;
+        formatChanged = carFormat(message.state?.mode) !== carFormat(remoteState?.mode);
         remoteState = message.state;
         connDirty = true;
       } else if (message.type === "hello") {
@@ -934,7 +980,7 @@ function startBrowserGame() {
         connection();
         return;
       }
-      if (now - lastConnDomAt >= 150) {
+      if (formatChanged || now - lastConnDomAt >= 150) {
         lastConnDomAt = now;
         connDirty = false;
         connection();
@@ -1016,10 +1062,16 @@ function startBrowserGame() {
         applyRemoteSettings(message, message.slot);
       if (message.action === "car-color" && message.role === "controller") {
         const edit = readCarColorEdit(message);
-        if (edit && peer.slot === message.slot && ALL_SLOTS.includes(peer.slot)) {
-          const conflict = carColorConflict(carColors, peer.slot, edit.color);
+        const format = carFormat(matchMode);
+        if (
+          edit?.format === format &&
+          peer.slot === message.slot &&
+          CAR_COLOR_PROFILES[format].slots.includes(peer.slot)
+        ) {
+          const colors = carColorsByFormat[format];
+          const conflict = carColorConflict(colors, peer.slot, edit.color);
           carColorReplies[peer.slot] = { request: edit.request, conflict };
-          if (!conflict) saveCarColors({ ...carColors, [peer.slot]: edit.color });
+          if (!conflict) saveCarColors(format, { ...colors, [peer.slot]: edit.color });
           sendState(true);
         }
       }
@@ -1823,7 +1875,7 @@ function startBrowserGame() {
     sound = false,
     pads = [];
   const activeSlots = () =>
-    is2v2Mode(matchMode) ? ALL_SLOTS : ["blue", "orange"];
+    CAR_COLOR_PROFILES[carFormat(matchMode)].slots;
   const isBotSlot = (s) => {
     if (live(s)) return false;
     if (matchMode === "bot") return s === "orange";
@@ -2100,7 +2152,7 @@ function startBrowserGame() {
         sound,
         perfHud: perf.showHud,
         names: { ...slotNames },
-        carColors,
+        carColors: carColorsByFormat[carFormat(matchMode)],
         carColorReplies: { ...carColorReplies },
         duration: Number($("duration").value) || 90,
         blue,
@@ -2201,6 +2253,7 @@ function startBrowserGame() {
     particles = [];
     shake = 0;
     flash = 0;
+    refreshCarEditor();
   }
   function kickoff() {
     resetPitch();
@@ -2211,6 +2264,9 @@ function startBrowserGame() {
   function updateModeLabels() {
     const m = matchMode;
     const two = is2v2Mode(m);
+    const orangeId = playerId("orange", carFormat(m));
+    setText("orangePeerLabel", "Orange " + orangeId);
+    setText("orangePairSlot", "Orange / Player " + orangeId.slice(1));
     const blueName = !two && slotNames.blue ? slotNames.blue.toUpperCase() : "";
     const orangeCustom =
       !two && slotNames.orange ? slotNames.orange.toUpperCase() : "";
@@ -2784,7 +2840,7 @@ function startBrowserGame() {
     if ((input.dashTap || (input.dash && !c.dashHeld)) && c.cool <= 0) {
       forward = Math.min(620, Math.max(forward, 165) + 275 * difficultyScale);
       c.cool = 1.25;
-      burst(c.x, c.y, carPaint(c.slot, is2v2Mode(matchMode)), 12, 120);
+      burst(c.x, c.y, carColorsByFormat[carFormat(matchMode)][c.slot], 12, 120);
       if (!isBot) sfx("dash");
     }
     c.dashHeld = input.dash;
@@ -3021,7 +3077,7 @@ function startBrowserGame() {
       }
     }
   }
-  function paintCarBody(target, color, outlined, glow) {
+  function paintCarBody(target, color, glow) {
     if (glow) {
       target.shadowColor = color;
       target.shadowBlur = 12;
@@ -3029,18 +3085,16 @@ function startBrowserGame() {
     target.fillStyle = color;
     target.fill();
     if (glow) target.shadowBlur = 0;
-    if (outlined) {
-      target.lineJoin = "round";
-      target.strokeStyle = color;
-      target.lineWidth = 4;
-      target.stroke();
-      target.strokeStyle = "#050b13";
-      target.lineWidth = 2;
-      target.stroke();
-    }
+    target.lineJoin = "round";
+    target.strokeStyle = color;
+    target.lineWidth = 4;
+    target.stroke();
+    target.strokeStyle = "#050b13";
+    target.lineWidth = 2;
+    target.stroke();
   }
 
-  function drawCarBody(target, carSlot, color, outlined, glow) {
+  function drawCarBody(target, carSlot, color, glow) {
     target.fillStyle = "#02050b";
     if (carSlot === "blue2") {
       // B2: Pointed open-wheel Formula / Interceptor wedge.
@@ -3056,7 +3110,7 @@ function startBrowserGame() {
       target.lineTo(4, 12);
       target.lineTo(-22, 10);
       target.closePath();
-      paintCarBody(target, color, outlined, glow);
+      paintCarBody(target, color, glow);
       // Front wing + rear spoiler + center pod + racing stripe.
       rect(18, -12, 3.5, 24, 1.5, "#dce7ff", target);
       rect(-22, -13, 5, 26, 1.5, "#1d2f66", target);
@@ -3080,7 +3134,7 @@ function startBrowserGame() {
       target.lineTo(13, 13);
       target.lineTo(-22, 13);
       target.closePath();
-      paintCarBody(target, color, outlined, glow);
+      paintCarBody(target, color, glow);
       // Heavy cabin, twin hood stripes & flat spoiler.
       rect(-10, -9, 15, 18, 2, "#241914", target);
       rect(7, -6.5, 11, 3.2, 1, "#fff1e0cc", target);
@@ -3098,7 +3152,7 @@ function startBrowserGame() {
       target.fillRect(5, 11, 10, 6);
       target.beginPath();
       target.roundRect(-20, -13, 40, 26, 11);
-      paintCarBody(target, color, outlined, glow);
+      paintCarBody(target, color, glow);
       // Oversized rounded cabin + roof crossbars + bull-bar nose.
       rect(-14, -9, 20, 18, 7, "#2a1212", target);
       rect(-10, -1.5, 14, 3, 1.5, "#ffd0c7b8", target);
@@ -3119,7 +3173,7 @@ function startBrowserGame() {
       target.fillRect(7, 10, 11, 7);
       target.beginPath();
       target.roundRect(-22, -12, 44, 24, 6);
-      paintCarBody(target, color, outlined, glow);
+      paintCarBody(target, color, glow);
       rect(-7, -9, 14, 18, 4, "#112538", target);
       rect(-19, -8, 8, 16, 3, "#294559", target);
       rect(14, -9, 5, 6, 2, "#f4ffff", target);
@@ -3129,20 +3183,20 @@ function startBrowserGame() {
     }
   }
 
-  function currentPlayerSlot() {
+  function currentPlayerSlot(slots) {
     if (keyboardCar && !isBotSlot(keyboardCar) && !live(keyboardCar))
       return keyboardCar;
     const now = Date.now();
     let onlyPhone = null;
     for (const peer of peers.values()) {
-      if (!ALL_SLOTS.includes(peer.slot) || now - peer.time >= 2200) continue;
+      if (!slots.includes(peer.slot) || now - peer.time >= 2200) continue;
       if (onlyPhone && onlyPhone !== peer.slot) return null;
       onlyPhone = peer.slot;
     }
     return onlyPhone || "blue";
   }
 
-  function drawPlayerMarker(c, currentSlot) {
+  function drawPlayerMarker(c, label, currentSlot) {
     const y = c.y - 32;
     ctx.save();
     ctx.translate(c.x, y);
@@ -3162,7 +3216,7 @@ function startBrowserGame() {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#f4f9ff";
-    ctx.fillText(PLAYER_ID[c.slot], 5, 0);
+    ctx.fillText(label, 5, 0);
     const bot = isBotSlot(c.slot);
     const name = slotNames[c.slot] || (bot ? "BOT" : "");
     if (name) {
@@ -3187,8 +3241,7 @@ function startBrowserGame() {
     ctx.restore();
   }
 
-  function drawCar(c, two, currentSlot) {
-    const color = carPaint(c.slot, two);
+  function drawCar(c, color, label, currentSlot) {
     const useGlow = graphics === "high";
     const trs = c.trail;
     for (let i = 0; i < trs.length; i++) {
@@ -3216,18 +3269,9 @@ function startBrowserGame() {
       ctx.lineTo(-19, 4);
       ctx.fill();
     }
-    drawCarBody(ctx, c.slot, color, two, useGlow);
+    drawCarBody(ctx, c.slot, color, useGlow);
     ctx.restore();
-    if (two) {
-      drawPlayerMarker(c, currentSlot);
-    } else {
-      ctx.font = "bold 10px system-ui";
-      ctx.textAlign = "center";
-      ctx.fillStyle = color;
-      const label = slotNames[c.slot]?.toUpperCase() ||
-        (c.team === "blue" ? "YOU" : isBotSlot(c.slot) ? "BOT" : "P2");
-      ctx.fillText(label, c.x, c.y - 26);
-    }
+    drawPlayerMarker(c, label, currentSlot);
     if (c.cool > 0) {
       ctx.fillStyle = "#ffffff33";
       ctx.fillRect(c.x - 15, c.y + 23, 30, 2);
@@ -3273,9 +3317,13 @@ function startBrowserGame() {
       );
     }
     drawField();
-    const two = is2v2Mode(matchMode);
-    const currentSlot = two ? currentPlayerSlot() : null;
-    for (let i = 0; i < cars.length; i++) drawCar(cars[i], two, currentSlot);
+    const format = carFormat(matchMode);
+    const colors = carColorsByFormat[format];
+    const currentSlot = currentPlayerSlot(CAR_COLOR_PROFILES[format].slots);
+    for (let i = 0; i < cars.length; i++) {
+      const car = cars[i];
+      drawCar(car, colors[car.slot], playerId(car.slot, format), currentSlot);
+    }
     drawBall();
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
