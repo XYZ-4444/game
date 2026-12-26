@@ -1459,7 +1459,7 @@ function startBrowserGame() {
         const chip = $("padCarColor");
         const active = profile.slots.includes(selected);
         const ready = online && active && !!remoteState?.carColors?.[selected];
-        if (chip.hidden === ready) chip.hidden = !ready;
+        if (chip.hidden) chip.hidden = false;
         if (previewCard.hidden === active) previewCard.hidden = !active;
         if (controls.hidden === active) controls.hidden = !active;
         if (pending) {
@@ -1634,6 +1634,48 @@ function startBrowserGame() {
       localStorage.setItem(PAD_PREF_KEY, JSON.stringify(padPrefs));
     } catch {}
   }
+  function currentPadColor() {
+    return remoteState?.carColors?.[slot] || slotColor(slot);
+  }
+  function isLightHex(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+    if (!m) return true;
+    const n = parseInt(m[1], 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 125;
+  }
+  let lastPadThemeColor = "";
+  function applyPadTheme() {
+    if (!isPad) return;
+    const accent = currentPadColor();
+    if (accent === lastPadThemeColor) return;
+    lastPadThemeColor = accent;
+    const root = document.documentElement;
+    root.style.setProperty("--stick-accent", accent);
+    root.style.setProperty("--pad-accent", accent);
+    root.style.setProperty(
+      "--pad-accent-ink",
+      isLightHex(accent) ? "#051b23" : "#f5fbff",
+    );
+    const teamEl = $("padTeam");
+    if (teamEl) teamEl.style.color = accent;
+    const chip = $("padCarColor");
+    if (chip) {
+      chip.hidden = false;
+      chip.style.backgroundColor = accent;
+      chip.style.boxShadow = "0 0 10px " + accent;
+    }
+    const isWarmGold = /^#(ff[ab-f]|f[5-9a-f][ab-f]|eab)/i.test(accent);
+    root.style.setProperty(
+      "--dash-face",
+      isWarmGold
+        ? "linear-gradient(145deg, #fff6a8, #ffe047 48%, #f5b700)"
+        : "linear-gradient(145deg, #ffe48f, #ffc145 48%, #f0a425)",
+    );
+    root.style.setProperty("--dash-edge", isWarmGold ? "#fff2a3" : "#ffdf85");
+  }
   function updatePadHeader() {
     const format = carFormat(remoteState?.mode);
     const active = CAR_COLOR_PROFILES[format].slots.includes(slot);
@@ -1642,6 +1684,7 @@ function startBrowserGame() {
     $("padTeam").textContent = padPrefs.name
       ? padPrefs.name.toUpperCase() + " · " + base
       : base;
+    applyPadTheme();
   }
   function applyPadLayout() {
     if (!isPad) return;
@@ -1769,10 +1812,7 @@ function startBrowserGame() {
 
   function setupThumbstick() {
     document.documentElement.classList.add("phone-pad");
-    document.documentElement.style.setProperty(
-      "--stick-accent",
-      slotColor(slot),
-    );
+    applyPadTheme();
     $("digitalSteering").hidden = true;
     $("analogSteering").hidden = false;
     $("keyboardControlHint").hidden = true;
@@ -1907,6 +1947,7 @@ function startBrowserGame() {
         : "Waiting for the arena. Match settings are managed on the host.");
       syncPadResults(online);
       syncPadArena(online);
+      applyPadTheme();
       if (!remoteState) return;
       $("remoteBlue").textContent = remoteState.blue;
       $("remoteOrange").textContent = remoteState.orange;
@@ -5199,7 +5240,7 @@ function startBrowserGame() {
     $("controller").hidden = false;
     if (phoneTicket) setupThumbstick();
     updatePadHeader();
-    $("padTeam").style.color = slotColor(slot);
+    applyPadTheme();
     syncPadPrefInputs();
     applyPadLayout();
     setupLayoutDrag(
