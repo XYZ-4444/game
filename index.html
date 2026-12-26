@@ -67,6 +67,11 @@
     </div>
     <div class="layout">
       <section class="panel gamepanel">
+        <div id="champFinalBanner" class="champ-final-banner" hidden>
+          <span class="champ-crown" aria-hidden="true">♛</span>
+          <span id="champFinalBannerText">CHAMPIONSHIP FINAL</span>
+          <span class="champ-crown" aria-hidden="true">♛</span>
+        </div>
         <div class="scoreboard">
           <div class="team blue">
             <span>BLUE / YOU</span><strong id="blueScore">0</strong>
@@ -90,8 +95,22 @@
                 Hit the ball with your car. Boost past your rival. Score in
                 the orange goal.
               </p>
-              <button id="start" class="primary">Kick off →</button><small>Scan Phone QR or use WASD + Space +
-                Shift</small>
+              <div class="overlay-actions">
+                <button id="start" class="primary">Kick off →</button>
+                <button id="tournamentEntryBtn" class="tournament-entry-btn" type="button">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+                    <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+                    <path d="M4 22h16" />
+                    <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+                    <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+                    <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />
+                  </svg>
+                  <span>Tournament Mode</span>
+                </button>
+              </div>
+              <small>Scan Phone QR or use WASD + Space + Shift</small>
             </div>
           </div>
           <div id="announcement" class="announcement" hidden></div>
@@ -290,6 +309,7 @@
             <div><small>GOALS</small><b id="goals">0</b></div>
           </div>
           <button id="settingsHistory" type="button">Match History</button>
+          <button id="settingsTournament" type="button" class="drawer-tour-btn">Tournament Mode</button>
         </section>
       </aside>
     </div>
@@ -536,6 +556,11 @@
         <button id="skipCelebration" type="button">Skip celebration</button>
       </section>
       <section id="resultsReport" class="results-report">
+        <div id="tournamentResultBanner" class="tour-result-banner" hidden>
+          <span id="tourResultTag" class="tour-tag">TOURNAMENT</span>
+          <strong id="tourResultHeadline"></strong>
+          <small id="tourResultNext"></small>
+        </div>
         <div id="resultsMvp" class="results-mvp"></div>
         <p id="resultsSummary" class="results-summary"></p>
         <div id="resultsTeams" class="results-teams"></div>
@@ -545,6 +570,9 @@
         </section>
         <p id="rematchRequests" class="hint" role="status"></p>
         <div class="results-actions">
+          <button id="resultTourContinue" type="button" class="primary" hidden>Continue Tournament</button>
+          <button id="resultTourBracket" type="button" hidden>View Bracket</button>
+          <button id="resultTourHub" type="button" hidden>Tournament Hub</button>
           <button id="resultRematch" type="button" class="primary">Rematch</button>
           <button id="resultSettings" type="button">Change Settings</button>
           <button id="resultArena" type="button">Change Arena</button>
@@ -604,6 +632,365 @@
       <h3>Recent Matches</h3>
       <div id="historyMatches" class="history-matches"></div>
       <button id="clearHistory" type="button">Clear History</button>
+    </div>
+  </dialog>
+  <dialog id="tournamentDialog" class="match-dialog tournament-dialog" aria-labelledby="tourTitle">
+    <div class="tour-shell">
+      <header class="tour-header">
+        <div class="tour-title-wrap">
+          <p class="eyebrow">TURBO-ARENA ESPORTS SERIES</p>
+          <h2 id="tourTitle">Tournament Mode</h2>
+        </div>
+        <div class="tour-header-actions">
+          <span id="tourActiveBadge" class="tour-status-pill" hidden></span>
+          <button id="tourBackMenu" type="button">Main Menu</button>
+        </div>
+      </header>
+      <nav class="tour-nav" aria-label="Tournament sections">
+        <button type="button" data-tview-btn="hub" aria-pressed="true">Hub</button>
+        <button type="button" data-tview-btn="setup" aria-pressed="false">Create</button>
+        <button type="button" data-tview-btn="bracket" aria-pressed="false" id="tourTabBracket" disabled>Bracket</button>
+        <button type="button" data-tview-btn="stats" aria-pressed="false" id="tourTabStats" disabled>Standings</button>
+        <button type="button" data-tview-btn="rules" aria-pressed="false">Rules</button>
+        <button type="button" data-tview-btn="history" aria-pressed="false">History</button>
+      </nav>
+
+      <!-- HUB VIEW -->
+      <section class="tour-view" data-tview="hub">
+        <div class="tour-hero">
+          <div class="tour-hero-copy">
+            <span class="tour-tag">COMPETITIVE CIRCUIT</span>
+            <h3>Claim the Turbo Cup</h3>
+            <p>
+              Enter seeded knockout brackets, double elimination gauntlets, or round-robin leagues
+              using your live physics, Smart AI rivals, and mobile controllers.
+            </p>
+            <div class="tour-hero-actions">
+              <button id="tourQuickBtn" class="primary" type="button">Quick Tournament →</button>
+              <button id="tourCreateBtn" type="button">Create Tournament</button>
+              <button id="tourResumeBtn" class="tour-resume-btn" type="button" hidden>Resume Active</button>
+            </div>
+            <div class="tour-quick-bar">
+              <label>Quick size
+                <select id="tourQuickSize">
+                  <option value="4">4 Teams</option>
+                  <option value="8" selected>8 Teams</option>
+                  <option value="16">16 Teams</option>
+                </select>
+              </label>
+              <label>Mode
+                <select id="tourQuickMode">
+                  <option value="1v1" selected>1v1</option>
+                  <option value="2v2">2v2</option>
+                </select>
+              </label>
+              <label>Difficulty
+                <select id="tourQuickDiff">
+                  <option value="easy">Easy</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="hard">Hard</option>
+                  <option value="expert">Expert</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="tour-trophy-showcase" aria-label="Championship Trophy">
+            <div class="tour-trophy-glow" aria-hidden="true"></div>
+            <svg class="tour-trophy-svg" viewBox="0 0 120 130" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="cupGold" x1="20" y1="12" x2="100" y2="90" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#fff4b8" />
+                  <stop offset="45%" stop-color="#ffbe4f" />
+                  <stop offset="100%" stop-color="#ff7a2b" />
+                </linearGradient>
+                <linearGradient id="cupCyan" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#49e4ff" />
+                  <stop offset="100%" stop-color="#1b7cff" />
+                </linearGradient>
+              </defs>
+              <path d="M32 24H14c0 24 8 34 22 36" stroke="url(#cupCyan)" stroke-width="5" stroke-linecap="round" />
+              <path d="M88 24h18c0 24-8 34-22 36" stroke="url(#cupCyan)" stroke-width="5" stroke-linecap="round" />
+              <path d="M30 16h60l-6 44c-2 15-12 24-24 24s-22-9-24-24L30 16Z" fill="url(#cupGold)" stroke="#fff7d6" stroke-width="2" />
+              <path d="M60 28l4.5 9.2 10.1 1.5-7.3 7.1 1.7 10.1L60 51l-9 4.9 1.7-10.1-7.3-7.1 10.1-1.5L60 28Z" fill="#081222" opacity="0.72" />
+              <rect x="52" y="84" width="16" height="16" rx="2" fill="url(#cupGold)" />
+              <path d="M36 100h48l6 14H30l6-14Z" fill="#182a45" stroke="url(#cupCyan)" stroke-width="2" />
+              <rect x="24" y="114" width="72" height="9" rx="3" fill="url(#cupGold)" />
+            </svg>
+            <strong id="tourHubTrophies">0 Championships</strong>
+            <small id="tourHubLatest">Win a tournament to hoist the cup</small>
+          </div>
+        </div>
+        <div class="tour-hub-grid">
+          <button type="button" class="tour-hub-card" id="tourCardRules">
+            <span class="tour-tag">01 / FORMATS</span>
+            <h4>Tournament Rules</h4>
+            <p>Single elim, double elim, round robin, overtime Golden Goal &amp; tie-break rules.</p>
+          </button>
+          <button type="button" class="tour-hub-card" id="tourCardHistory">
+            <span class="tour-tag">02 / ARCHIVE</span>
+            <h4>Tournament History</h4>
+            <p id="tourHubHistoryHint">Review completed brackets, champions, and your placements.</p>
+          </button>
+          <button type="button" class="tour-hub-card" id="tourCardTrophy">
+            <span class="tour-tag">03 / PRESTIGE</span>
+            <h4>Championship Trophy</h4>
+            <p id="tourHubRecordHint">Track finals reached, MVPs, and tournament goals scored.</p>
+          </button>
+        </div>
+      </section>
+
+      <!-- CREATE / SETUP VIEW -->
+      <section class="tour-view" data-tview="setup" hidden>
+        <div class="tour-config-grid">
+          <div class="tour-panel">
+            <p class="eyebrow">01 / CONFIGURATION</p>
+            <div class="tour-form-grid">
+              <label class="tour-field-wide">Tournament name
+                <input id="tourCfgName" type="text" maxlength="32" value="Turbo Cyber Cup" placeholder="e.g. Neon Arena Open" />
+              </label>
+              <label>Format
+                <select id="tourCfgFormat">
+                  <option value="single" selected>Single Elimination</option>
+                  <option value="double">Double Elimination</option>
+                  <option value="roundrobin">Round Robin League</option>
+                </select>
+              </label>
+              <label>Teams
+                <select id="tourCfgSize">
+                  <option value="4">4 Teams</option>
+                  <option value="8" selected>8 Teams</option>
+                  <option value="16">16 Teams</option>
+                </select>
+              </label>
+              <label>Team size
+                <select id="tourCfgTeamSize">
+                  <option value="1v1" selected>1v1</option>
+                  <option value="2v2">2v2 (larger arena)</option>
+                </select>
+              </label>
+              <label>Match duration
+                <select id="tourCfgDuration">
+                  <option value="60">60 seconds</option>
+                  <option value="90">90 seconds</option>
+                  <option value="180" selected>3 minutes (default)</option>
+                  <option value="300">5 minutes</option>
+                </select>
+              </label>
+              <label>Arena
+                <select id="tourCfgArena">
+                  <option value="neon" selected>Neon City</option>
+                  <option value="space">Space Arena</option>
+                  <option value="desert">Desert Stadium</option>
+                  <option value="cyber">Cyber Grid</option>
+                  <option value="random">Random Arena</option>
+                </select>
+              </label>
+              <label>AI difficulty
+                <select id="tourCfgDiff">
+                  <option value="easy">Easy</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="hard">Hard</option>
+                  <option value="expert">Expert</option>
+                </select>
+              </label>
+              <label>Tie-break rule
+                <select id="tourCfgTiebreak">
+                  <option value="overtime" selected>Golden Goal Overtime</option>
+                  <option value="draw">Allow Draws (Round Robin)</option>
+                </select>
+              </label>
+              <label>Max rounds info
+                <input id="tourCfgRounds" type="text" readonly value="3 rounds" />
+              </label>
+            </div>
+            <p class="hint tour-mp-note">
+              Supports 1v1 &amp; 2v2 local/phone QR controllers on your team (and local rival controllers).
+              Remaining teams are balanced Smart AI rivals. Online tournament matchmaking is not available.
+            </p>
+          </div>
+          <div class="tour-panel">
+            <div class="tour-reg-head">
+              <div>
+                <p class="eyebrow">02 / YOUR TEAM</p>
+                <h3>Team Registration</h3>
+              </div>
+              <button id="tourRandomTeams" type="button">Randomize AI Teams</button>
+            </div>
+            <div class="tour-player-reg">
+              <div id="tourPlayerEmblemPreview" class="tour-emblem-lg"></div>
+              <div class="tour-form-grid">
+                <label>Team name
+                  <input id="tourPlayerTeamName" type="text" maxlength="18" value="Apex Velocity" />
+                </label>
+                <label>Emblem
+                  <select id="tourPlayerEmblem">
+                    <option value="shield">Shield</option>
+                    <option value="hex">Hex Core</option>
+                    <option value="wing">Aero Wing</option>
+                    <option value="bolt">Bolt</option>
+                    <option value="crown">Crown</option>
+                    <option value="star">Star</option>
+                    <option value="diamond">Diamond</option>
+                    <option value="flame">Flame</option>
+                  </select>
+                </label>
+                <label>Team color
+                  <div class="tour-color-row">
+                    <input id="tourPlayerColor" type="color" value="#49e4ff" aria-label="Player team color" />
+                    <div id="tourPlayerSwatches" class="tour-swatches"></div>
+                  </div>
+                </label>
+                <label>P1 name
+                  <input id="tourPlayerP1" type="text" maxlength="14" value="Captain" />
+                </label>
+                <label id="tourPlayerP2Wrap" hidden>P2 name (2v2)
+                  <input id="tourPlayerP2" type="text" maxlength="14" value="Wingman" />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="tour-panel">
+          <div class="tour-reg-head">
+            <div>
+              <p class="eyebrow">03 / REGISTERED FIELD</p>
+              <h3 id="tourRegCount">8 Seeded Teams</h3>
+            </div>
+            <small class="hint">Click a team name or edit to customize. No duplicate names allowed.</small>
+          </div>
+          <div id="tourTeamList" class="tour-team-grid"></div>
+        </div>
+        <p id="tourSetupError" class="tour-error" role="alert" hidden></p>
+        <div class="tour-footer-actions">
+          <button type="button" id="tourSetupCancel">Cancel</button>
+          <button type="button" class="primary" id="tourStartBtn">Start Tournament →</button>
+        </div>
+      </section>
+
+      <!-- BRACKET / ACTIVE TOURNAMENT VIEW -->
+      <section class="tour-view" data-tview="bracket" hidden>
+        <div id="tourProgressBar" class="tour-progress-bar"></div>
+        <div id="tourNextMatchCard" class="tour-next-card"></div>
+        <div id="tourRoundFilters" class="tour-round-filters" role="group" aria-label="Bracket round filter"></div>
+        <div id="tourBracketWrap" class="tour-bracket-wrap"></div>
+        <div class="tour-footer-actions">
+          <button id="tourSimNextAi" type="button" hidden>Simulate Next AI Match</button>
+          <button id="tourSimAllAi" type="button" hidden>Auto-Sim AI Matches</button>
+          <button id="tourAbandonBtn" type="button" class="tour-danger-btn" hidden>Abandon Tournament</button>
+        </div>
+      </section>
+
+      <!-- CHAMPIONSHIP FINAL INTRO VIEW -->
+      <section class="tour-view" data-tview="final" hidden>
+        <div class="tour-final-intro">
+          <p class="tour-final-eyebrow">♛ GRAND CHAMPIONSHIP FINAL ♛</p>
+          <h3 id="tourFinalHeading">Turbo Cup Final</h3>
+          <p id="tourFinalMeta" class="hint"></p>
+          <div id="tourFinalStage" class="tour-final-stage"></div>
+          <div class="tour-footer-actions">
+            <button type="button" id="tourFinalBack">Back to Bracket</button>
+            <button type="button" class="primary tour-final-go" id="tourFinalStartBtn">Launch Championship Final →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- STANDINGS & STATISTICS VIEW -->
+      <section class="tour-view" data-tview="stats" hidden>
+        <div class="tour-stats-section">
+          <div class="tour-reg-head">
+            <div>
+              <p class="eyebrow">TEAM STANDINGS</p>
+              <h3>Tournament Table</h3>
+            </div>
+            <span id="tourStatsSummary" class="hint"></span>
+          </div>
+          <div id="tourTeamStatsTable" class="tour-table-wrap"></div>
+        </div>
+        <div class="tour-stats-section">
+          <p class="eyebrow">INDIVIDUAL LEADERS</p>
+          <h3>Player Statistics</h3>
+          <p class="hint">Stats come from live played matches (AI-vs-AI simulated matches update team standings only).</p>
+          <div id="tourPlayerStatsTable" class="tour-table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- RULES VIEW -->
+      <section class="tour-view" data-tview="rules" hidden>
+        <div class="tour-rules-grid">
+          <article class="tour-panel">
+            <span class="tour-tag">SINGLE ELIMINATION</span>
+            <h4>Win or Go Home</h4>
+            <p>4, 8, or 16 seeded teams battle through knockout rounds (Round of 16 → Quarterfinals → Semifinals → Championship Final). One loss eliminates a team.</p>
+          </article>
+          <article class="tour-panel">
+            <span class="tour-tag">DOUBLE ELIMINATION</span>
+            <h4>Second Chance Bracket</h4>
+            <p>Every team starts in the Winners Bracket. First loss drops you into the Losers Bracket. Win through to reach the Grand Final against the Winners Champion.</p>
+          </article>
+          <article class="tour-panel">
+            <span class="tour-tag">ROUND ROBIN</span>
+            <h4>League Championship</h4>
+            <p>Every team faces every other team once. Wins award 3 points, draws 1 point. Tie-breakers rank by Points → Goal Difference → Goals Scored.</p>
+          </article>
+          <article class="tour-panel">
+            <span class="tour-tag">MATCH RULES</span>
+            <h4>Official Pitch Rules</h4>
+            <p>Default 3-minute regulation, standard boost recharge &amp; pads, curved-corner physics, and Smart AI at your chosen difficulty. Tied knockout matches enter Golden Goal Overtime until someone scores.</p>
+          </article>
+          <article class="tour-panel">
+            <span class="tour-tag">FAIR PLAY &amp; AI</span>
+            <h4>Balanced Competition</h4>
+            <p>Tournament AI uses the exact same car physics, boost energy limits, and difficulty settings as standard play. No artificial speed cheats.</p>
+          </article>
+          <article class="tour-panel">
+            <span class="tour-tag">CONTROLLERS</span>
+            <h4>Local &amp; Phone Support</h4>
+            <p>Use keyboard (WASD + Space + Shift) or scan QR codes in Settings to pair phone controllers for 1v1 or 2v2 tournament play. Tournaments auto-save locally after every match.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- HISTORY VIEW -->
+      <section class="tour-view" data-tview="history" hidden>
+        <div class="tour-reg-head">
+          <div>
+            <p class="eyebrow">HALL OF CHAMPIONS</p>
+            <h3>Tournament History</h3>
+          </div>
+          <button id="tourClearHistory" type="button">Clear History</button>
+        </div>
+        <div id="tourHistoryList" class="tour-history-list"></div>
+      </section>
+
+      <!-- CHAMPIONSHIP TROPHY CELEBRATION VIEW -->
+      <section class="tour-view" data-tview="trophy" hidden>
+        <div class="tour-celebration" id="tourCelebration">
+          <div id="tourConfetti" class="tour-confetti" aria-hidden="true"></div>
+          <div class="tour-trophy-stage">
+            <div class="tour-trophy-rays" aria-hidden="true"></div>
+            <svg class="tour-trophy-svg tour-trophy-big" viewBox="0 0 120 130" fill="none" aria-hidden="true">
+              <path d="M32 24H14c0 24 8 34 22 36" stroke="#49e4ff" stroke-width="5" stroke-linecap="round" />
+              <path d="M88 24h18c0 24-8 34-22 36" stroke="#49e4ff" stroke-width="5" stroke-linecap="round" />
+              <path d="M30 16h60l-6 44c-2 15-12 24-24 24s-22-9-24-24L30 16Z" fill="url(#cupGold)" stroke="#fff7d6" stroke-width="2" />
+              <path d="M60 28l4.5 9.2 10.1 1.5-7.3 7.1 1.7 10.1L60 51l-9 4.9 1.7-10.1-7.3-7.1 10.1-1.5L60 28Z" fill="#081222" opacity="0.72" />
+              <rect x="52" y="84" width="16" height="16" rx="2" fill="url(#cupGold)" />
+              <path d="M36 100h48l6 14H30l6-14Z" fill="#182a45" stroke="#49e4ff" stroke-width="2" />
+              <rect x="24" y="114" width="72" height="9" rx="3" fill="url(#cupGold)" />
+            </svg>
+          </div>
+          <p id="tourChampSubtitle" class="tour-champ-sub">TOURNAMENT CHAMPION</p>
+          <div id="tourChampTeamRow" class="tour-champ-team-row"></div>
+          <p id="tourChampFinalScore" class="tour-champ-score"></p>
+          <div id="tourChampStats" class="tour-champ-stats"></div>
+          <div id="tourChampMvp" class="tour-champ-mvp"></div>
+          <div class="tour-footer-actions tour-center-actions">
+            <button id="tourTrophyBracket" type="button">View Bracket</button>
+            <button id="tourTrophyStats" type="button">View Statistics</button>
+            <button id="tourTrophyNew" type="button" class="primary">Play Another Tournament</button>
+            <button id="tourTrophyMenu" type="button">Return to Main Menu</button>
+          </div>
+        </div>
+      </section>
     </div>
   </dialog>
   <template id="carCustomizationEditor">

@@ -3394,12 +3394,22 @@ function startBrowserGame() {
     audioManager.play("count");
     audioManager.say("Three!", 3);
   }
+  let activeTournamentMatch = null;
   function updateModeLabels() {
     const m = matchMode;
     const two = is2v2Mode(m);
     const orangeId = playerId("orange", carFormat(m));
     setText("orangePeerLabel", "Orange " + orangeId);
     setText("orangePairSlot", "Orange / Player " + orangeId.slice(1));
+    if (activeTournamentMatch) {
+      $("orangeName").textContent = (activeTournamentMatch.orangeName || "RIVAL").toUpperCase();
+      $("matchLabel").textContent = activeTournamentMatch.matchLabel || "TOURNAMENT";
+      if ($("blueScore").previousElementSibling) {
+        $("blueScore").previousElementSibling.textContent =
+          (activeTournamentMatch.blueName || "YOU").toUpperCase();
+      }
+      return;
+    }
     const blueName = !two && slotNames.blue ? slotNames.blue.toUpperCase() : "";
     const orangeCustom =
       !two && slotNames.orange ? slotNames.orange.toUpperCase() : "";
@@ -3435,16 +3445,40 @@ function startBrowserGame() {
       return;
     }
     if (!["ready", "over"].includes(phase)) return;
-    matchMode = $("mode").value;
-    difficulty = normalizeDifficulty($("difficulty").value);
-    time = syncDurationSelect($("duration"), matchMode);
+    if (activeTournamentMatch) {
+      const tm = activeTournamentMatch;
+      matchMode = tm.mode;
+      difficulty = normalizeDifficulty(tm.difficulty);
+      time = tm.duration;
+      if (tm.arena === "random") {
+        arenas.active = ARENA_IDS[Math.floor(Math.random() * ARENA_IDS.length)];
+      } else {
+        arenas.active = tm.arena;
+      }
+    } else {
+      matchMode = $("mode").value;
+      difficulty = normalizeDifficulty($("difficulty").value);
+      time = syncDurationSelect($("duration"), matchMode);
+      arenas.beginMatch();
+    }
     const isRematch = phase === "over";
     hideResults();
     resetCallout();
     audioManager.cancelSpeech();
     audioManager.silenceEnvironment();
-    arenas.beginMatch();
     updateArenaLabel();
+    const banner = $("champFinalBanner");
+    if (banner) {
+      const showFinal = !!activeTournamentMatch?.isFinal;
+      banner.hidden = !showFinal;
+      if (showFinal) {
+        setText(
+          "champFinalBannerText",
+          (activeTournamentMatch.tournamentName || "TURBO CUP").toUpperCase() +
+            " · CHAMPIONSHIP FINAL",
+        );
+      }
+    }
     finalResult = null;
     rematchRequests.clear();
     matchSequence++;
@@ -3460,7 +3494,8 @@ function startBrowserGame() {
     $("pause").textContent = "Pause";
     lockSetup(true);
     kickoff();
-    if (isRematch) audioManager.say("Let's go again! Three!", 4);
+    if (isRematch && !activeTournamentMatch) audioManager.say("Let's go again! Three!", 4);
+    else if (activeTournamentMatch?.isFinal) audioManager.say("Championship final! Three!", 5);
     hud();
     sendState(true);
     connection();
@@ -3506,6 +3541,12 @@ function startBrowserGame() {
       players,
       ...matchAwards(players, winner),
     };
+    const tourHook = activeTournamentMatch;
+    const banner = $("champFinalBanner");
+    if (banner) banner.hidden = true;
+    if (tourHook && typeof onTournamentMatchFinished === "function") {
+      onTournamentMatchFinished(tourHook, finalResult);
+    }
     saveMatchHistory(finalResult, careerEligible);
     record.played++;
     record.goals += blue;
@@ -3523,7 +3564,7 @@ function startBrowserGame() {
   function scoreGoal(team) {
     if (phase !== "playing") return;
     team === "blue" ? blue++ : orange++;
-    matchStats.goal(team);
+    const outcome = matchStats.goal(team);
     phase = "goal";
     goalWait = 2;
     shake = 12;
@@ -4348,7 +4389,10 @@ function startBrowserGame() {
     if (phase === "goal") {
       goalWait -= dt;
       if (goalWait <= 0) {
-        if (overtime || (time <= 0 && blue !== orange)) finish();
+        const mustFinish =
+          overtime &&
+          (blue !== orange || !activeTournamentMatch?.isKnockout);
+        if (mustFinish || (time <= 0 && blue !== orange)) finish();
         else kickoff();
       }
       return;
@@ -4398,14 +4442,26 @@ function startBrowserGame() {
     }
     ballWalls();
     if (phase === "playing" && time <= 0) {
-      if (blue !== orange || overtime) finish();
-      else {
+      const tourNeedsGoal =
+        activeTournamentMatch?.isKnockout ||
+        (activeTournamentMatch && activeTournamentMatch.tiebreak === "overtime");
+      if (blue !== orange || (overtime && !tourNeedsGoal) ||
+          (activeTournamentMatch && !activeTournamentMatch.isKnockout && activeTournamentMatch.tiebreak === "draw")) {
+        finish();
+      } else {
         overtime = true;
         time = 60;
         kickoff();
         audioManager.play("overtime");
         audioManager.react(0.55);
-        matchCallout("Overtime! Golden goal wins.", 5, 2300, true);
+        matchCallout(
+          blue === orange && activeTournamentMatch?.isKnockout
+            ? "Overtime! Sudden-death Golden Goal."
+            : "Overtime! Golden goal wins.",
+          5,
+          2300,
+          true,
+        );
       }
     }
   }
@@ -5215,7 +5271,10 @@ function startBrowserGame() {
     $("victoryStage").hidden = true;
     refreshAudioScene();
     $("resultsReport").hidden = false;
-    $("resultRematch").focus({ preventScroll: true });
+    const focusTarget = !$("resultTourContinue").hidden
+      ? $("resultTourContinue")
+      : $("resultRematch");
+    focusTarget.focus({ preventScroll: true });
   }
 
   function showResults(result) {
@@ -5298,6 +5357,11 @@ function startBrowserGame() {
 
   async function returnToMenu(openSettings) {
     hideResults();
+    if (typeof restoreTournamentMatchOverrides === "function") {
+      restoreTournamentMatchOverrides();
+    }
+    const banner = $("champFinalBanner");
+    if (banner) banner.hidden = true;
     finalResult = matchStats = null;
     resetCallout();
     audioManager.cancelSpeech();
@@ -5408,6 +5472,1104 @@ function startBrowserGame() {
     $("resultMenu").onclick = () => returnToMenu(false);
     liveStatsPanel.ontoggle = () => {
       if (liveStatsPanel.open) renderLiveStats();
+    };
+  }
+
+  // Competitive Tournament Mode — Host UI & Match Integration (keeps gameplay engine reused 100%).
+  let tourStore = isPad ? { active: null, history: [] } : loadTournamentStore();
+  let tourView = "hub";
+  let tourRoundFilter = "all";
+  let tourViewing = null; // Read-only completed tournament opened from History
+  let tourSetupTeams = [];
+  let tourSetupPlayerId = "team-player";
+  let lastFinishedTourSummary = null;
+
+  function loadTournamentStore() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TOUR_STORAGE_KEY));
+      if (!raw || typeof raw !== "object") return { active: null, history: [] };
+      const active = validateSavedTournament(raw.active);
+      const history = Array.isArray(raw.history)
+        ? raw.history.map(validateSavedTournament).filter((t) => t && t.status === "completed").slice(0, 20)
+        : [];
+      return {
+        active: active && active.status === "active" ? active : null,
+        history,
+      };
+    } catch {
+      return { active: null, history: [] };
+    }
+  }
+  function saveTournamentStore() {
+    if (isPad) return;
+    try {
+      localStorage.setItem(TOUR_STORAGE_KEY, JSON.stringify(tourStore));
+    } catch {}
+  }
+  function currentTour() {
+    return tourViewing || tourStore.active;
+  }
+  function restoreTournamentMatchOverrides() {
+    if (!activeTournamentMatch) return;
+    const saved = activeTournamentMatch.savedColors;
+    const fmtKey = activeTournamentMatch.savedFormat;
+    if (saved && fmtKey) carColorsByFormat[fmtKey] = saved;
+    activeTournamentMatch = null;
+    updateModeLabels();
+    refreshCarEditor();
+  }
+  function syncTournamentResultButtons(summary) {
+    const isTour = !!summary;
+    const banner = $("tournamentResultBanner");
+    const cBtn = $("resultTourContinue");
+    const bBtn = $("resultTourBracket");
+    const hBtn = $("resultTourHub");
+    if (banner) banner.hidden = !isTour;
+    if (cBtn) cBtn.hidden = !isTour;
+    if (bBtn) bBtn.hidden = !isTour;
+    if (hBtn) hBtn.hidden = !isTour;
+    $("resultRematch").hidden = isTour;
+    $("resultSettings").hidden = isTour;
+    $("resultArena").hidden = isTour;
+    if (!isTour) return;
+    banner.classList.toggle("is-eliminated", !!summary.eliminated);
+    banner.classList.toggle("is-champion", !!summary.champion);
+    setText("tourResultTag", summary.roundLabel.toUpperCase());
+    setText("tourResultHeadline", summary.headline);
+    setText("tourResultNext", summary.detail);
+    setText(
+      "resultTourContinue",
+      summary.completed
+        ? summary.champion
+          ? "Claim Trophy →"
+          : "View Final Results →"
+        : summary.eliminated
+          ? "Return to Bracket"
+          : "Continue Tournament →",
+    );
+  }
+  function onTournamentMatchFinished(hook, result) {
+    restoreTournamentMatchOverrides();
+    const t = tourStore.active;
+    if (!t || t.id !== hook.tournamentId) {
+      lastFinishedTourSummary = null;
+      syncTournamentResultButtons(null);
+      return;
+    }
+    const res = recordTournamentMatchResult(t, hook.matchId, result.blue, result.orange, {
+      liveResult: result,
+      blueTeamId: hook.blueTeamId,
+      orangeTeamId: hook.orangeTeamId,
+    });
+    if (!res.ok) {
+      lastFinishedTourSummary = null;
+      syncTournamentResultButtons(null);
+      return;
+    }
+    t.lastPlayedMatchId = hook.matchId;
+    const playerTeam = t.teams.find((x) => x.isPlayer);
+    const match = t.matches.find((m) => m.id === hook.matchId);
+    const won = res.winnerId && playerTeam && res.winnerId === playerTeam.id;
+    const eliminated =
+      t.status === "active" && !!playerTeam?.eliminated && isKnockoutFormat(t.config.format);
+    const champion = t.status === "completed" && playerTeam && t.championId === playerTeam.id;
+    const completed = t.status === "completed";
+    if (completed) {
+      tourStore.history = [t, ...tourStore.history.filter((h) => h.id !== t.id)].slice(0, 20);
+      tourStore.active = null;
+      tourViewing = t;
+    }
+    saveTournamentStore();
+    const nextPlayerMatch = findNextPlayerMatch(t);
+    let headline = "Match Recorded";
+    let detail = "";
+    if (champion) {
+      headline = playerTeam.name + " are Tournament Champions!";
+      detail = "Final score " + result.blue + "–" + result.orange + ". Hoist the Turbo Cup!";
+    } else if (completed) {
+      const champTeam = t.teams.find((x) => x.id === t.championId);
+      headline = "Tournament Complete · Finished " + formatPlacement(t.playerPlacement);
+      detail = (champTeam ? champTeam.name + " won the title. " : "") + "Open standings or trophy screen.";
+    } else if (eliminated) {
+      headline = "Eliminated in " + (match?.label || "Knockout Round");
+      detail = "Final placement: " + formatPlacement(t.playerPlacement) + ". View bracket or start a new cup.";
+    } else if (won) {
+      headline = playerTeam.name + " advance!";
+      detail = nextPlayerMatch
+        ? "Next: " + nextPlayerMatch.label + " vs " + getOpponentName(t, nextPlayerMatch, playerTeam.id)
+        : "Waiting for remaining bracket matches to conclude.";
+    } else if (!res.winnerId) {
+      headline = "Match Drawn · +1 Point Each";
+      detail = "Standing updated in Round Robin table.";
+    } else {
+      headline = match?.bracket === "winners" && t.config.format === "double"
+        ? "Dropped to Losers Bracket"
+        : "Match Lost · Round Updated";
+      detail = nextPlayerMatch
+        ? "Next chance: " + nextPlayerMatch.label
+        : "Check bracket for remaining matches.";
+    }
+    lastFinishedTourSummary = {
+      roundLabel: match?.label || "Tournament Match",
+      headline,
+      detail,
+      eliminated,
+      champion,
+      completed,
+      tournamentId: t.id,
+    };
+    syncTournamentResultButtons(lastFinishedTourSummary);
+    renderTourHub();
+  }
+  function getOpponentName(t, m, teamId) {
+    const oppId = m.teamAId === teamId ? m.teamBId : m.teamAId;
+    return t.teams.find((x) => x.id === oppId)?.name || "TBD";
+  }
+  function formatPlacement(place) {
+    if (!place) return "—";
+    const s = ["th", "st", "nd", "rd"];
+    const v = place % 100;
+    return place + (s[(v - 20) % 10] || s[v] || s[0]);
+  }
+  function findNextPlayerMatch(t) {
+    if (!t || t.status !== "active") return null;
+    const p = t.teams.find((x) => x.isPlayer);
+    if (!p) return null;
+    return t.matches.find(
+      (m) => m.status === "ready" && (m.teamAId === p.id || m.teamBId === p.id),
+    ) || null;
+  }
+  function findNextAiMatch(t) {
+    if (!t || t.status !== "active") return null;
+    const p = t.teams.find((x) => x.isPlayer);
+    return t.matches.find(
+      (m) => m.status === "ready" && (!p || (m.teamAId !== p.id && m.teamBId !== p.id)),
+    ) || null;
+  }
+  function setTourView(view) {
+    tourView = view;
+    const dlg = $("tournamentDialog");
+    if (dlg) dlg.dataset.view = view;
+    for (const sec of document.querySelectorAll("[data-tview]")) {
+      sec.hidden = sec.dataset.tview !== view;
+    }
+    for (const btn of document.querySelectorAll("[data-tview-btn]")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.tviewBtn === view));
+    }
+    const t = currentTour();
+    $("tourTabBracket").disabled = !t;
+    $("tourTabStats").disabled = !t;
+    const badge = $("tourActiveBadge");
+    if (badge) {
+      if (t) {
+        badge.hidden = false;
+        badge.textContent =
+          t.status === "completed" ? t.name + " · COMPLETE" : t.name + " · LIVE";
+      } else {
+        badge.hidden = true;
+      }
+    }
+    if (view === "hub") renderTourHub();
+    else if (view === "setup") renderTourSetup();
+    else if (view === "bracket") renderTourBracket();
+    else if (view === "stats") renderTourStats();
+    else if (view === "history") renderTourHistory();
+    else if (view === "final") renderTourFinalIntro();
+    else if (view === "trophy") renderTourTrophy();
+    refreshAudioScene();
+  }
+  function openTournamentDialog(view = "hub") {
+    if (isPad) return;
+    hideResults();
+    setSettingsOpen(false);
+    const dlg = $("tournamentDialog");
+    if (!dlg.open) dlg.showModal();
+    dlg.scrollTop = 0;
+    setTourView(view);
+  }
+  function renderTourHub() {
+    const resumeBtn = $("tourResumeBtn");
+    const active = tourStore.active;
+    resumeBtn.hidden = !active;
+    if (active) resumeBtn.textContent = "Resume: " + active.name;
+    const wins = tourStore.history.filter((t) => {
+      const p = t.teams.find((x) => x.isPlayer);
+      return p && t.championId === p.id;
+    }).length;
+    const finals = tourStore.history.filter((t) => {
+      const p = t.teams.find((x) => x.isPlayer);
+      return p && (t.championId === p.id || t.runnerUpId === p.id);
+    }).length;
+    setText("tourHubTrophies", wins + (wins === 1 ? " Championship" : " Championships"));
+    const latest = tourStore.history[0];
+    setText(
+      "tourHubLatest",
+      latest
+        ? "Latest: " + latest.name + " · " + (latest.teams.find((x) => x.id === latest.championId)?.name || "Champion")
+        : "Win a tournament to hoist the cup",
+    );
+    setText(
+      "tourHubHistoryHint",
+      tourStore.history.length + " saved tournament" + (tourStore.history.length === 1 ? "" : "s") + " in archive.",
+    );
+    setText(
+      "tourHubRecordHint",
+      finals + " final" + (finals === 1 ? "" : "s") + " reached · " + wins + " title" + (wins === 1 ? "" : "s") + " won.",
+    );
+    $("tourTabBracket").disabled = !currentTour();
+    $("tourTabStats").disabled = !currentTour();
+  }
+  function buildSetupTeams(count, keepPlayer) {
+    const pTeam = keepPlayer && tourSetupTeams.find((t) => t.isPlayer);
+    const playerName = cleanName($("tourPlayerTeamName").value) || pTeam?.name || "Apex Velocity";
+    const playerColor = /^#[0-9a-f]{6}$/i.test($("tourPlayerColor").value) ? $("tourPlayerColor").value : "#49e4ff";
+    const playerEmblem = $("tourPlayerEmblem").value || "shield";
+    const p1 = cleanName($("tourPlayerP1").value) || cleanName(slotNames.blue) || "Captain";
+    const p2 = cleanName($("tourPlayerP2").value) || cleanName(slotNames.blue2) || "Wingman";
+    const two = $("tourCfgTeamSize").value === "2v2";
+    const player = {
+      id: tourSetupPlayerId,
+      name: playerName,
+      emblem: playerEmblem,
+      color: playerColor,
+      seed: 1,
+      isPlayer: true,
+      roster: two ? [p1, p2] : [p1],
+    };
+    const pool = TOUR_AI_PRESETS.filter(
+      (p) => p.name.toLowerCase() !== player.name.toLowerCase(),
+    );
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const aiTeams = pool.slice(0, count - 1).map((preset, i) => ({
+      id: "team-ai-" + (i + 1),
+      name: preset.name,
+      emblem: preset.emblem,
+      color: preset.color,
+      seed: i + 2,
+      isPlayer: false,
+      roster: two ? [preset.roster[0], preset.roster[1]] : [preset.roster[0]],
+    }));
+    tourSetupTeams = [player, ...aiTeams];
+  }
+  function updateTourConfigInfo() {
+    const format = $("tourCfgFormat").value;
+    const size = Number($("tourCfgSize").value) || 8;
+    const two = $("tourCfgTeamSize").value === "2v2";
+    $("tourPlayerP2Wrap").hidden = !two;
+    syncDurationSelect($("tourCfgDuration"), two ? "bot2v2" : "bot", Number($("tourCfgDuration").value) || 180);
+    const k = Math.log2(size);
+    const roundsLabel =
+      format === "single"
+        ? k + " rounds (" + (size - 1) + " matches)"
+        : format === "double"
+          ? k + "W + " + 2 * (k - 1) + "L + GF (" + (2 * size - 2) + " matches)"
+          : size - 1 + " matchdays (" + (size * (size - 1)) / 2 + " matches)";
+    $("tourCfgRounds").value = roundsLabel;
+    const tie = $("tourCfgTiebreak");
+    if (format !== "roundrobin") {
+      tie.value = "overtime";
+      tie.options[1].disabled = true;
+    } else {
+      tie.options[1].disabled = false;
+    }
+    setText("tourRegCount", size + " Seeded Teams");
+  }
+  function renderTourSetup() {
+    const size = Number($("tourCfgSize").value) || 8;
+    if (tourSetupTeams.length !== size) buildSetupTeams(size, true);
+    updateTourConfigInfo();
+    const pColor = $("tourPlayerColor").value || "#49e4ff";
+    const pEmb = $("tourPlayerEmblem").value || "shield";
+    $("tourPlayerEmblemPreview").innerHTML = tourEmblemSvg(pEmb, pColor, 68);
+    const sw = $("tourPlayerSwatches");
+    if (!sw.childElementCount) {
+      for (const hex of TOUR_SWATCHES) {
+        const b = element("button", "tour-swatch");
+        b.type = "button";
+        b.style.background = hex;
+        b.setAttribute("aria-label", "Team color " + hex);
+        b.onclick = () => {
+          $("tourPlayerColor").value = hex;
+          renderTourSetup();
+        };
+        sw.append(b);
+      }
+    }
+    // Sync player team edits into tourSetupTeams[0]
+    const pTeam = tourSetupTeams.find((t) => t.isPlayer);
+    const two = $("tourCfgTeamSize").value === "2v2";
+    if (pTeam) {
+      pTeam.name = cleanName($("tourPlayerTeamName").value) || pTeam.name;
+      pTeam.color = pColor;
+      pTeam.emblem = pEmb;
+      const p1 = cleanName($("tourPlayerP1").value) || "Captain";
+      const p2 = cleanName($("tourPlayerP2").value) || "Wingman";
+      pTeam.roster = two ? [p1, p2] : [p1];
+    }
+    const grid = $("tourTeamList");
+    grid.replaceChildren();
+    for (const team of tourSetupTeams) {
+      const card = element("div", "tour-team-card" + (team.isPlayer ? " is-player" : ""));
+      card.style.setProperty("--team-color", team.color);
+      const emb = element("div", "tour-emblem-sm");
+      emb.innerHTML = tourEmblemSvg(team.emblem, team.color, 28);
+      const body = element("div", "tour-team-card-body");
+      const nameInput = element("input");
+      nameInput.type = "text";
+      nameInput.maxLength = 18;
+      nameInput.value = team.name;
+      nameInput.setAttribute("aria-label", "Team " + team.seed + " name");
+      nameInput.oninput = () => {
+        team.name = nameInput.value.slice(0, 18);
+        if (team.isPlayer) $("tourPlayerTeamName").value = team.name;
+      };
+      const meta = element(
+        "small",
+        "",
+        (team.isPlayer ? "YOU · " : "AI · ") + team.roster.slice(0, two ? 2 : 1).join(" & "),
+      );
+      body.append(nameInput, meta);
+      const seed = element("span", "tour-seed-badge", "#" + team.seed);
+      card.append(emb, body, seed);
+      grid.append(card);
+    }
+    $("tourSetupError").hidden = true;
+  }
+  function startQuickTournament() {
+    const size = Number($("tourQuickSize").value) || 8;
+    const teamSize = $("tourQuickMode").value === "2v2" ? "2v2" : "1v1";
+    const diff = normalizeDifficulty($("tourQuickDiff").value);
+    $("tourCfgSize").value = String(size);
+    $("tourCfgFormat").value = "single";
+    $("tourCfgTeamSize").value = teamSize;
+    $("tourCfgDiff").value = diff;
+    $("tourCfgDuration").value = "180";
+    $("tourCfgArena").value = "neon";
+    $("tourCfgName").value = "Quick " + size + "-Team Cup";
+    buildSetupTeams(size, true);
+    const cfg = {
+      name: $("tourCfgName").value,
+      format: "single",
+      size,
+      teamSize,
+      duration: 180,
+      arena: "neon",
+      difficulty: diff,
+      tiebreak: "overtime",
+    };
+    const state = createTournamentState(cfg, tourSetupTeams, tourSetupPlayerId);
+    tourStore.active = state;
+    tourViewing = null;
+    tourRoundFilter = "all";
+    saveTournamentStore();
+    setTourView("bracket");
+  }
+  function launchTournamentMatch(matchId) {
+    const t = tourStore.active;
+    if (!t || t.status !== "active") return;
+    const m = t.matches.find((x) => x.id === matchId);
+    if (!m || m.status !== "ready") return;
+    const teamA = t.teams.find((x) => x.id === m.teamAId);
+    const teamB = t.teams.find((x) => x.id === m.teamBId);
+    if (!teamA || !teamB) return;
+    // Keep player's team on Blue side so keyboard / P1 phone controller always controls it.
+    const swap = teamB.isPlayer && !teamA.isPlayer;
+    const blueTeam = swap ? teamB : teamA;
+    const orangeTeam = swap ? teamA : teamB;
+    const two = t.config.teamSize === "2v2";
+    const hasLocalOrange = live("orange") || (two && live("orange2"));
+    const mode = two
+      ? hasLocalOrange ? "local2v2" : "bot2v2"
+      : hasLocalOrange ? "local" : "bot";
+    const fmtKey = carFormat(mode);
+    const savedColors = { ...carColorsByFormat[fmtKey] };
+    // Apply distinct readable club colors temporarily (restored automatically on finish/menu).
+    const nextColors = { ...savedColors };
+    nextColors.blue = blueTeam.color;
+    nextColors.orange = orangeTeam.color;
+    if (two) {
+      nextColors.blue2 = tintHex(blueTeam.color, -18);
+      nextColors.orange2 = tintHex(orangeTeam.color, 18);
+    }
+    carColorsByFormat[fmtKey] = nextColors;
+    activeTournamentMatch = {
+      tournamentId: t.id,
+      tournamentName: t.name,
+      matchId: m.id,
+      matchLabel: m.label.toUpperCase(),
+      isFinal: !!m.isFinal,
+      isKnockout: isKnockoutFormat(t.config.format),
+      tiebreak: t.config.tiebreak,
+      mode,
+      difficulty: t.config.difficulty,
+      duration: t.config.duration,
+      arena: t.config.arena,
+      blueTeamId: blueTeam.id,
+      orangeTeamId: orangeTeam.id,
+      blueName: blueTeam.name,
+      orangeName: orangeTeam.name,
+      savedColors,
+      savedFormat: fmtKey,
+    };
+    const dlg = $("tournamentDialog");
+    if (dlg.open) dlg.close();
+    phase = "ready";
+    startMatch();
+  }
+  function renderMatchCard(t, m, nextMatchId, readOnly) {
+    const teamA = t.teams.find((x) => x.id === m.teamAId);
+    const teamB = t.teams.find((x) => x.id === m.teamBId);
+    const isPlayerMatch = !!(teamA?.isPlayer || teamB?.isPlayer);
+    const isReadyNext = !readOnly && m.id === nextMatchId;
+    const card = element(
+      "article",
+      "tour-match-card" +
+        (isPlayerMatch ? " is-player-match" : "") +
+        (m.isFinal ? " is-final-match" : "") +
+        (isReadyNext ? " is-ready-next" : ""),
+    );
+    const meta = element("div", "tour-match-meta");
+    const statusText =
+      m.status === "done"
+        ? "FINAL"
+        : m.status === "ready"
+          ? isPlayerMatch ? "NEXT" : "READY"
+          : "PENDING";
+    const statusClass =
+      m.status === "done"
+        ? "status-done"
+        : m.isFinal
+          ? "status-final"
+          : m.status === "ready"
+            ? "status-ready"
+            : "";
+    meta.append(
+      element("span", "", m.label),
+      element("span", statusClass, statusText),
+    );
+    card.append(meta);
+    for (const [team, score, id] of [
+      [teamA, m.scoreA, m.teamAId],
+      [teamB, m.scoreB, m.teamBId],
+    ]) {
+      const won = m.status === "done" && m.winnerId && m.winnerId === id;
+      const lost = m.status === "done" && m.winnerId && m.winnerId !== id;
+      const slotEl = element(
+        "div",
+        "tour-slot" +
+          (won ? " is-winner" : "") +
+          (lost ? " is-loser" : "") +
+          (team?.isPlayer ? " is-player" : ""),
+      );
+      slotEl.style.setProperty("--team-color", team?.color || "#2a3f5e");
+      const info = element("div", "tour-slot-info");
+      if (team) {
+        const emb = element("span", "tour-emblem-sm");
+        emb.innerHTML = tourEmblemSvg(team.emblem, team.color, 20);
+        info.append(emb);
+      }
+      info.append(element("span", "tour-slot-name", team ? team.name : "TBD"));
+      const sc = element("span", "tour-slot-score", score !== null ? String(score) : "–");
+      slotEl.append(info, sc);
+      card.append(slotEl);
+    }
+    if (!readOnly && m.status === "ready" && t.status === "active") {
+      const btn = element("button", "tour-match-action");
+      btn.type = "button";
+      if (isPlayerMatch) {
+        btn.textContent = m.isFinal ? "♛ Play Final →" : "Play Match →";
+        btn.onclick = () => {
+          if (m.isFinal) setTourView("final");
+          else launchTournamentMatch(m.id);
+        };
+      } else {
+        btn.textContent = "Simulate AI Match";
+        btn.onclick = () => {
+          simulateTournamentMatch(t, m.id);
+          saveTournamentStore();
+          renderTourBracket();
+        };
+      }
+      card.append(btn);
+    }
+    return card;
+  }
+  function renderTourBracket() {
+    const t = currentTour();
+    if (!t) {
+      setTourView("hub");
+      return;
+    }
+    const readOnly = t.status === "completed" || !!tourViewing;
+    const total = t.matches.length;
+    const done = t.matches.filter((m) => m.status === "done").length;
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    const pBar = $("tourProgressBar");
+    pBar.replaceChildren(
+      element("strong", "", t.name),
+      element(
+        "span",
+        "hint",
+        t.config.format === "single"
+          ? "Single Elim"
+          : t.config.format === "double"
+            ? "Double Elim"
+            : "Round Robin",
+      ),
+      (() => {
+        const track = element("div", "tour-progress-track");
+        const fill = element("i");
+        fill.style.width = pct + "%";
+        track.append(fill);
+        return track;
+      })(),
+      element("span", "", done + " / " + total + " matches"),
+    );
+
+    const nextCard = $("tourNextMatchCard");
+    nextCard.className = "tour-next-card";
+    nextCard.replaceChildren();
+    const nextPlayer = findNextPlayerMatch(t);
+    const nextAi = findNextAiMatch(t);
+    if (t.status === "completed") {
+      const champ = t.teams.find((x) => x.id === t.championId);
+      nextCard.classList.add("is-final");
+      const left = element("div");
+      left.append(
+        element("span", "tour-tag", "TOURNAMENT COMPLETE"),
+        element("div", "tour-versus-team", (champ ? champ.name : "Champion") + " won the championship!"),
+      );
+      const actions = element("div", "tour-next-actions");
+      const trBtn = element("button", "primary", "View Trophy");
+      trBtn.type = "button";
+      trBtn.onclick = () => setTourView("trophy");
+      const stBtn = element("button", "", "Standings");
+      stBtn.type = "button";
+      stBtn.onclick = () => setTourView("stats");
+      actions.append(trBtn, stBtn);
+      nextCard.append(left, actions);
+    } else if (nextPlayer) {
+      if (nextPlayer.isFinal) nextCard.classList.add("is-final");
+      const tA = t.teams.find((x) => x.id === nextPlayer.teamAId);
+      const tB = t.teams.find((x) => x.id === nextPlayer.teamBId);
+      const left = element("div");
+      left.append(element("span", "tour-tag", nextPlayer.isFinal ? "♛ CHAMPIONSHIP FINAL" : "UP NEXT · " + nextPlayer.label));
+      const row = element("div", "tour-next-teams");
+      const mk = (team) => {
+        const w = element("span", "tour-versus-team");
+        const e = element("span", "tour-emblem-sm");
+        e.innerHTML = tourEmblemSvg(team.emblem, team.color, 26);
+        w.append(e, element("span", "", team.name));
+        return w;
+      };
+      row.append(mk(tA), element("span", "tour-vs-pill", "VS"), mk(tB));
+      left.append(row);
+      const actions = element("div", "tour-next-actions");
+      const playBtn = element("button", "primary", nextPlayer.isFinal ? "Final Match Intro →" : "Play Match →");
+      playBtn.type = "button";
+      playBtn.onclick = () => {
+        if (nextPlayer.isFinal) setTourView("final");
+        else launchTournamentMatch(nextPlayer.id);
+      };
+      actions.append(playBtn);
+      nextCard.append(left, actions);
+    } else if (nextAi) {
+      const left = element("div");
+      left.append(
+        element("span", "tour-tag", "WAITING FOR OTHER MATCHES"),
+        element("div", "hint", "Simulate AI matches to advance the bracket to your next round."),
+      );
+      const actions = element("div", "tour-next-actions");
+      const simAll = element("button", "primary", "Auto-Sim AI Matches →");
+      simAll.type = "button";
+      simAll.onclick = () => autoSimUntilPlayer(t);
+      actions.append(simAll);
+      nextCard.append(left, actions);
+    }
+
+    // Round filter pills
+    const filters = $("tourRoundFilters");
+    filters.replaceChildren();
+    const groups = [...new Set(t.matches.map((m) => m.roundKey))];
+    if (tourRoundFilter !== "all" && !groups.includes(tourRoundFilter)) tourRoundFilter = "all";
+    const mkFilter = (key, label) => {
+      const b = element("button", "", label);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(tourRoundFilter === key));
+      b.onclick = () => {
+        tourRoundFilter = key;
+        renderTourBracket();
+      };
+      return b;
+    };
+    filters.append(mkFilter("all", "All Rounds"));
+    for (const rk of groups) {
+      const sample = t.matches.find((m) => m.roundKey === rk);
+      filters.append(mkFilter(rk, sample?.roundLabel || rk));
+    }
+
+    // Render bracket container
+    const wrap = $("tourBracketWrap");
+    wrap.replaceChildren();
+    const highlightId = nextPlayer?.id || nextAi?.id || null;
+
+    if (t.config.format === "roundrobin") {
+      const rounds = groups.filter((rk) => tourRoundFilter === "all" || rk === tourRoundFilter);
+      for (const rk of rounds) {
+        const ms = t.matches.filter((m) => m.roundKey === rk);
+        wrap.append(element("h4", "tour-bracket-section-title", ms[0]?.roundLabel || rk));
+        const grid = element("div", "tour-rr-fixtures");
+        for (const m of ms) grid.append(renderMatchCard(t, m, highlightId, readOnly));
+        wrap.append(grid);
+      }
+    } else {
+      const sections =
+        t.config.format === "double"
+          ? [
+              ["winners", "Winners Bracket", ""],
+              ["losers", "Losers Bracket", "losers"],
+              ["grand", "Grand Final", "grand"],
+            ]
+          : [["main", "Knockout Bracket", ""]];
+      for (const [bKey, title, cls] of sections) {
+        const bMatches = t.matches.filter(
+          (m) => m.bracket === bKey && (tourRoundFilter === "all" || m.roundKey === tourRoundFilter),
+        );
+        if (!bMatches.length) continue;
+        wrap.append(element("h4", "tour-bracket-section-title " + cls, title));
+        const grid = element("div", "tour-bracket-grid");
+        const rKeys = [...new Set(bMatches.map((m) => m.roundKey))];
+        for (const rk of rKeys) {
+          const ms = bMatches.filter((m) => m.roundKey === rk);
+          const col = element("div", "tour-round-col");
+          col.append(element("div", "tour-round-head", ms[0]?.roundLabel || rk));
+          const list = element("div", "tour-round-matches");
+          for (const m of ms) list.append(renderMatchCard(t, m, highlightId, readOnly));
+          col.append(list);
+          grid.append(col);
+        }
+        wrap.append(grid);
+      }
+    }
+
+    const showSim = !readOnly && !!nextAi;
+    $("tourSimNextAi").hidden = !showSim;
+    $("tourSimAllAi").hidden = !showSim;
+    $("tourAbandonBtn").hidden = readOnly;
+  }
+  function autoSimUntilPlayer(t) {
+    let safety = 128;
+    while (safety-- > 0 && t.status === "active") {
+      const ai = findNextAiMatch(t);
+      if (!ai) break;
+      simulateTournamentMatch(t, ai.id);
+      if (findNextPlayerMatch(t)) break;
+    }
+    if (t.status === "completed") {
+      tourStore.history = [t, ...tourStore.history.filter((h) => h.id !== t.id)].slice(0, 20);
+      tourStore.active = null;
+      tourViewing = t;
+      saveTournamentStore();
+      setTourView("trophy");
+      return;
+    }
+    saveTournamentStore();
+    renderTourBracket();
+  }
+  function renderTourFinalIntro() {
+    const t = currentTour();
+    const m = t?.matches.find((x) => x.isFinal);
+    if (!t || !m) {
+      setTourView("bracket");
+      return;
+    }
+    const tA = t.teams.find((x) => x.id === m.teamAId);
+    const tB = t.teams.find((x) => x.id === m.teamBId);
+    if (!tA || !tB) {
+      setTourView("bracket");
+      return;
+    }
+    setText("tourFinalHeading", t.name + " · Final");
+    setText(
+      "tourFinalMeta",
+      arenaTheme(t.config.arena).name +
+        " · " +
+        t.config.teamSize.toUpperCase() +
+        " · " +
+        fmt(t.config.duration) +
+        " · Golden Goal Overtime",
+    );
+    const stage = $("tourFinalStage");
+    stage.replaceChildren();
+    const mk = (team) => {
+      const card = element("article", "tour-finalist-card");
+      card.style.setProperty("--team-color", team.color);
+      const emb = element("div", "tour-emblem-lg");
+      emb.innerHTML = tourEmblemSvg(team.emblem, team.color, 68);
+      card.append(
+        emb,
+        element("h4", "", team.name),
+        element("div", "tour-finalist-record", team.stats.won + "W – " + team.stats.lost + "L · GD " + (team.stats.gd >= 0 ? "+" : "") + team.stats.gd),
+        element("div", "tour-finalist-roster", team.roster.join(" · ")),
+      );
+      return card;
+    };
+    stage.append(mk(tA), element("div", "tour-final-vs", "VS"), mk(tB));
+    $("tourFinalStartBtn").onclick = () => launchTournamentMatch(m.id);
+    $("tourFinalStartBtn").disabled = m.status !== "ready" || t.status !== "active";
+  }
+  function renderTourStats() {
+    const t = currentTour();
+    if (!t) return;
+    const ranked = computeTournamentStandings(t);
+    setText("tourStatsSummary", t.teams.length + " teams · " + t.matches.filter((m) => m.status === "done").length + " played");
+    const teamTable = element("table", "tour-table");
+    const th = element("thead");
+    const hr = element("tr");
+    for (const h of ["#", "Team", "P", "W", "L", "GF", "GA", "GD", "Pts", "Status"]) {
+      hr.append(element("th", "", h));
+    }
+    th.append(hr);
+    const tb = element("tbody");
+    ranked.forEach((team, idx) => {
+      const tr = element(
+        "tr",
+        (team.isPlayer ? "is-player-row " : "") + (team.eliminated ? "is-eliminated-row" : ""),
+      );
+      const tdTeam = element("td");
+      const wrap = element("div", "tour-table-team");
+      const e = element("span", "tour-emblem-sm");
+      e.innerHTML = tourEmblemSvg(team.emblem, team.color, 22);
+      wrap.append(e, element("span", "", team.name));
+      tdTeam.append(wrap);
+      const status =
+        t.championId === team.id
+          ? "Champion"
+          : t.runnerUpId === team.id
+            ? "Finalist"
+            : team.eliminated
+              ? "Eliminated"
+              : "Active";
+      tr.append(
+        element("td", "", String(idx + 1)),
+        tdTeam,
+        element("td", "", String(team.stats.played)),
+        element("td", "", String(team.stats.won)),
+        element("td", "", String(team.stats.lost)),
+        element("td", "", String(team.stats.gf)),
+        element("td", "", String(team.stats.ga)),
+        element("td", "", (team.stats.gd >= 0 ? "+" : "") + team.stats.gd),
+        element("td", "", String(team.stats.pts)),
+        element("td", "", status),
+      );
+      tb.append(tr);
+    });
+    teamTable.append(th, tb);
+    $("tourTeamStatsTable").replaceChildren(teamTable);
+
+    const pRows = Object.values(t.playerStats || {}).sort(
+      (a, b) => b.goals - a.goals || b.mvps - a.mvps || b.assists - a.assists || b.saves - a.saves,
+    );
+    if (!pRows.length) {
+      $("tourPlayerStatsTable").replaceChildren(
+        element("p", "hint", "Play a tournament match to populate individual player leaders."),
+      );
+      return;
+    }
+    const pTable = element("table", "tour-table");
+    const pHead = element("thead");
+    const pHr = element("tr");
+    for (const h of ["Player", "Team", "W", "Goals", "Assists", "Saves", "Shots", "MVP"]) {
+      pHr.append(element("th", "", h));
+    }
+    pHead.append(pHr);
+    const pBody = element("tbody");
+    for (const p of pRows) {
+      const tr = element("tr");
+      tr.append(
+        element("td", "", p.name),
+        element("td", "", p.teamName),
+        element("td", "", String(p.wins)),
+        element("td", "", String(p.goals)),
+        element("td", "", String(p.assists)),
+        element("td", "", String(p.saves)),
+        element("td", "", String(p.shots)),
+        element("td", "", String(p.mvps)),
+      );
+      pBody.append(tr);
+    }
+    pTable.append(pHead, pBody);
+    $("tourPlayerStatsTable").replaceChildren(pTable);
+  }
+  function renderTourHistory() {
+    const list = $("tourHistoryList");
+    list.replaceChildren();
+    if (!tourStore.history.length) {
+      list.append(element("p", "hint", "No completed tournaments yet. Win a cup to record it here!"));
+      return;
+    }
+    for (const h of tourStore.history) {
+      const champ = h.teams.find((x) => x.id === h.championId);
+      const runner = h.teams.find((x) => x.id === h.runnerUpId);
+      const card = element("div", "tour-history-card");
+      const info = element("div", "tour-history-info");
+      info.append(
+        element("strong", "", h.name),
+        element(
+          "small",
+          "",
+          new Date(h.completedAt || h.createdAt).toLocaleDateString() +
+            " · " +
+            h.config.size +
+            " Teams · " +
+            h.config.teamSize.toUpperCase() +
+            " · " +
+            h.config.format.toUpperCase(),
+        ),
+        element(
+          "small",
+          "",
+          "Champion: " +
+            (champ?.name || "—") +
+            (runner ? " · Finalist: " + runner.name : "") +
+            " · You: " +
+            formatPlacement(h.playerPlacement),
+        ),
+      );
+      const meta = element("div", "tour-history-meta");
+      const openBtn = element("button", "", "View Bracket");
+      openBtn.type = "button";
+      openBtn.onclick = () => {
+        tourViewing = h;
+        tourRoundFilter = "all";
+        setTourView("bracket");
+      };
+      const trBtn = element("button", "", "Trophy");
+      trBtn.type = "button";
+      trBtn.onclick = () => {
+        tourViewing = h;
+        setTourView("trophy");
+      };
+      meta.append(openBtn, trBtn);
+      card.append(info, meta);
+      list.append(card);
+    }
+  }
+  function renderTourTrophy() {
+    const t = currentTour();
+    if (!t || t.status !== "completed") {
+      setTourView("hub");
+      return;
+    }
+    const champ = t.teams.find((x) => x.id === t.championId);
+    const pTeam = t.teams.find((x) => x.isPlayer);
+    const playerWon = champ && pTeam && champ.id === pTeam.id;
+    const finalMatch = t.matches.find((m) => m.isFinal);
+    setText(
+      "tourChampSubtitle",
+      playerWon
+        ? "♛ TOURNAMENT CHAMPION ♛"
+        : "TOURNAMENT COMPLETE · FINISHED " + formatPlacement(t.playerPlacement).toUpperCase(),
+    );
+    const row = $("tourChampTeamRow");
+    row.replaceChildren();
+    if (champ) {
+      const emb = element("span", "tour-emblem-md");
+      emb.innerHTML = tourEmblemSvg(champ.emblem, champ.color, 44);
+      row.append(emb, element("span", "", champ.name));
+    }
+    setText(
+      "tourChampFinalScore",
+      finalMatch && finalMatch.scoreA !== null
+        ? "Championship Final: " + finalMatch.scoreA + " – " + finalMatch.scoreB
+        : t.name + " Champion",
+    );
+    const stats = $("tourChampStats");
+    stats.replaceChildren();
+    if (champ) {
+      for (const [lbl, val] of [
+        ["Wins", champ.stats.won],
+        ["Goals For", champ.stats.gf],
+        ["Goal Diff", (champ.stats.gd >= 0 ? "+" : "") + champ.stats.gd],
+        ["Roster", champ.roster.join(" & ")],
+      ]) {
+        const chip = element("div", "tour-stat-chip");
+        chip.append(element("small", "", lbl), element("b", "", String(val)));
+        stats.append(chip);
+      }
+    }
+    const topPlayer = Object.values(t.playerStats || {}).sort(
+      (a, b) => b.mvps - a.mvps || b.goals - a.goals,
+    )[0];
+    setText(
+      "tourChampMvp",
+      topPlayer ? "♛ Tournament MVP: " + topPlayer.name + " (" + topPlayer.goals + "G · " + topPlayer.mvps + " MVP)" : "",
+    );
+    const confetti = $("tourConfetti");
+    confetti.replaceChildren();
+    if (!motionQuery.matches) {
+      const count = graphics === "low" ? 12 : graphics === "high" ? 42 : 26;
+      for (let i = 0; i < count; i++) {
+        const p = element("i");
+        p.style.setProperty("--x", Math.random() * 100 + "%");
+        p.style.setProperty("--drift", (Math.random() - 0.5) * 140 + "px");
+        p.style.setProperty("--delay", Math.random() * 2 + "s");
+        p.style.setProperty("--dur", 2.6 + Math.random() * 1.8 + "s");
+        p.dataset.c = String(i % 3);
+        confetti.append(p);
+      }
+    }
+    audioManager.play("end");
+    audioManager.react(1);
+  }
+  function setupTournamentMode() {
+    if (isPad) return;
+    $("tournamentEntryBtn").onclick = () => openTournamentDialog("hub");
+    $("settingsTournament").onclick = () => openTournamentDialog("hub");
+    $("tourBackMenu").onclick = () => {
+      tourViewing = null;
+      if ($("tournamentDialog").open) $("tournamentDialog").close();
+      refreshAudioScene();
+    };
+    $("tournamentDialog").addEventListener("close", () => {
+      refreshAudioScene();
+    });
+    for (const btn of document.querySelectorAll("[data-tview-btn]")) {
+      btn.onclick = () => {
+        if (btn.dataset.tviewBtn === "hub") tourViewing = null;
+        setTourView(btn.dataset.tviewBtn);
+      };
+    }
+    $("tourQuickBtn").onclick = startQuickTournament;
+    $("tourCreateBtn").onclick = () => {
+      tourViewing = null;
+      setTourView("setup");
+    };
+    $("tourResumeBtn").onclick = () => {
+      tourViewing = null;
+      tourRoundFilter = "all";
+      setTourView("bracket");
+    };
+    $("tourCardRules").onclick = () => setTourView("rules");
+    $("tourCardHistory").onclick = () => setTourView("history");
+    $("tourCardTrophy").onclick = () => {
+      const target = tourStore.history[0];
+      if (target) {
+        tourViewing = target;
+        setTourView("trophy");
+      } else {
+        setTourView("history");
+      }
+    };
+    for (const id of ["tourCfgFormat", "tourCfgSize", "tourCfgTeamSize", "tourPlayerTeamName", "tourPlayerEmblem", "tourPlayerColor", "tourPlayerP1", "tourPlayerP2"]) {
+      const el = $(id);
+      if (el) {
+        el.onchange = el.oninput = () => {
+          if (id === "tourCfgSize" || id === "tourCfgTeamSize") {
+            buildSetupTeams(Number($("tourCfgSize").value) || 8, true);
+          }
+          renderTourSetup();
+        };
+      }
+    }
+    $("tourRandomTeams").onclick = () => {
+      buildSetupTeams(Number($("tourCfgSize").value) || 8, true);
+      renderTourSetup();
+    };
+    $("tourSetupCancel").onclick = () => setTourView("hub");
+    $("tourStartBtn").onclick = () => {
+      const cfg = {
+        name: $("tourCfgName").value.trim(),
+        format: $("tourCfgFormat").value,
+        size: Number($("tourCfgSize").value) || 8,
+        teamSize: $("tourCfgTeamSize").value === "2v2" ? "2v2" : "1v1",
+        duration: Number($("tourCfgDuration").value) || 180,
+        arena: $("tourCfgArena").value,
+        difficulty: normalizeDifficulty($("tourCfgDiff").value),
+        tiebreak: $("tourCfgTiebreak").value === "draw" && $("tourCfgFormat").value === "roundrobin" ? "draw" : "overtime",
+      };
+      const check = validateTournamentConfig(cfg, tourSetupTeams);
+      const errEl = $("tourSetupError");
+      if (!check.ok) {
+        errEl.textContent = check.error;
+        errEl.hidden = false;
+        return;
+      }
+      errEl.hidden = true;
+      tourStore.active = createTournamentState(cfg, tourSetupTeams, tourSetupPlayerId);
+      tourViewing = null;
+      tourRoundFilter = "all";
+      saveTournamentStore();
+      setTourView("bracket");
+    };
+    $("tourSimNextAi").onclick = () => {
+      const t = tourStore.active;
+      const ai = findNextAiMatch(t);
+      if (!ai) return;
+      simulateTournamentMatch(t, ai.id);
+      if (t.status === "completed") {
+        tourStore.history = [t, ...tourStore.history.filter((h) => h.id !== t.id)].slice(0, 20);
+        tourStore.active = null;
+        tourViewing = t;
+        saveTournamentStore();
+        setTourView("trophy");
+        return;
+      }
+      saveTournamentStore();
+      renderTourBracket();
+    };
+    $("tourSimAllAi").onclick = () => {
+      if (tourStore.active) autoSimUntilPlayer(tourStore.active);
+    };
+    $("tourAbandonBtn").onclick = () => {
+      if (!confirm("Abandon the active tournament? Progress will be lost.")) return;
+      tourStore.active = null;
+      tourViewing = null;
+      saveTournamentStore();
+      setTourView("hub");
+    };
+    $("tourFinalBack").onclick = () => setTourView("bracket");
+    $("tourClearHistory").onclick = () => {
+      if (!confirm("Clear all saved tournament history on this device?")) return;
+      tourStore.history = [];
+      tourViewing = null;
+      saveTournamentStore();
+      renderTourHistory();
+    };
+    $("tourTrophyBracket").onclick = () => setTourView("bracket");
+    $("tourTrophyStats").onclick = () => setTourView("stats");
+    $("tourTrophyNew").onclick = () => {
+      tourViewing = null;
+      setTourView("setup");
+    };
+    $("tourTrophyMenu").onclick = () => {
+      tourViewing = null;
+      if ($("tournamentDialog").open) $("tournamentDialog").close();
+      returnToMenu(false);
+    };
+    // Tournament Result Dialog actions
+    $("resultTourContinue").onclick = () => {
+      const sum = lastFinishedTourSummary;
+      lastFinishedTourSummary = null;
+      syncTournamentResultButtons(null);
+      if (!sum) {
+        openTournamentDialog("bracket");
+        return;
+      }
+      if (sum.completed) openTournamentDialog("trophy");
+      else openTournamentDialog("bracket");
+    };
+    $("resultTourBracket").onclick = () => {
+      syncTournamentResultButtons(null);
+      openTournamentDialog("bracket");
+    };
+    $("resultTourHub").onclick = () => {
+      syncTournamentResultButtons(null);
+      tourViewing = null;
+      openTournamentDialog("hub");
     };
   }
 
@@ -5551,6 +6713,8 @@ function startBrowserGame() {
       theme = draftTheme();
     } else if ($("resultsDialog").open) {
       scene = $("victoryStage").hidden ? "results" : finalResult?.winner === "blue" ? "victory" : "defeat";
+    } else if ($("tournamentDialog")?.open && $("tournamentDialog").dataset.view === "trophy") {
+      scene = "victory";
     } else if (["playing", "goal", "countdown"].includes(phase)) {
       scene = overtime ? "overtime" : time <= 30 ? "final" : "match";
     } else if (customizingAudio && phase === "ready") {
@@ -5914,6 +7078,7 @@ function startBrowserGame() {
     $("perfToggle").onclick = togglePerfHud;
     setupHostResults();
     setupArenaSelection();
+    setupTournamentMode();
     requestAnimationFrame(frame);
   }
   let syncQrLayout = null;
@@ -6115,6 +7280,563 @@ function startBrowserGame() {
       connection();
     }, 300);
   }
+}
+
+// ─── Competitive Tournament Engine (pure data & logic, zero physics duplication) ───
+const TOUR_STORAGE_KEY = "turbo-arena-tournament-v1";
+const TOUR_SWATCHES = [
+  "#49e4ff", "#ff9a51", "#5c7cff", "#ff4f6e",
+  "#5bffb0", "#ffd84d", "#c184ff", "#ff74d4",
+];
+const TOUR_AI_PRESETS = [
+  { name: "Neon Vipers", emblem: "wing", color: "#ff9a51", roster: ["Kairo", "Vex"] },
+  { name: "Solar Pulse", emblem: "bolt", color: "#ffd84d", roster: ["Blaze", "Nova"] },
+  { name: "Cobalt Drift", emblem: "hex", color: "#5c7cff", roster: ["Zero", "Rift"] },
+  { name: "Crimson Apex", emblem: "flame", color: "#ff4f6e", roster: ["Fury", "Ignis"] },
+  { name: "Volt Phantom", emblem: "diamond", color: "#c184ff", roster: ["Echo", "Shade"] },
+  { name: "Emerald Turbo", emblem: "shield", color: "#5bffb0", roster: ["Jade", "Dash"] },
+  { name: "Cyber Titans", emblem: "crown", color: "#ff74d4", roster: ["Hex", "Byte"] },
+  { name: "Astro Knights", emblem: "star", color: "#7ad7ff", roster: ["Orion", "Lyra"] },
+  { name: "Plasma Wolves", emblem: "wing", color: "#ff7b54", roster: ["Fang", "Storm"] },
+  { name: "Obsidian Core", emblem: "hex", color: "#9db0ff", roster: ["Onyx", "Ash"] },
+  { name: "Magma Strike", emblem: "flame", color: "#ff5c33", roster: ["Lava", "Cinder"] },
+  { name: "Hyper Surge", emblem: "bolt", color: "#39f5d8", roster: ["Spark", "Flux"] },
+  { name: "Quantum Jets", emblem: "diamond", color: "#e18aff", roster: ["Qubit", "Warp"] },
+  { name: "Iron Falcons", emblem: "shield", color: "#b6c7dc", roster: ["Hawk", "Steel"] },
+  { name: "Comet Royals", emblem: "crown", color: "#ffe072", roster: ["Rex", "Sol"] },
+  { name: "Prism Raiders", emblem: "star", color: "#ff85c0", roster: ["Beam", "Glint"] },
+];
+
+function isKnockoutFormat(format) {
+  return format === "single" || format === "double";
+}
+
+function tintHex(hex, delta) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
+  if (!m) return "#49e4ff";
+  const c = (v) => Math.max(24, Math.min(248, parseInt(v, 16) + delta)).toString(16).padStart(2, "0");
+  return "#" + c(m[1]) + c(m[2]) + c(m[3]);
+}
+
+function tourEmblemSvg(type, color, size = 32) {
+  const c = /^#[0-9a-f]{6}$/i.test(String(color || "")) ? color : "#49e4ff";
+  let shape;
+  switch (type) {
+    case "hex":
+      shape = '<polygon points="20,3 35,11 35,29 20,37 5,29 5,11" fill="#0d1b32" stroke="' + c + '" stroke-width="2.6"/><circle cx="20" cy="20" r="6" fill="' + c + '"/>';
+      break;
+    case "wing":
+      shape = '<path d="M5 10l15 5 15-5-6 18-9 7-9-7L5 10Z" fill="#0d1b32" stroke="' + c + '" stroke-width="2.4"/><path d="M12 16l8 5 8-5" stroke="' + c + '" stroke-width="2.4" fill="none"/>';
+      break;
+    case "bolt":
+      shape = '<circle cx="20" cy="20" r="16" fill="#0d1b32" stroke="' + c + '" stroke-width="2.4"/><path d="M22 8l-9 13h7l-2 11 9-13h-7l2-11Z" fill="' + c + '"/>';
+      break;
+    case "crown":
+      shape = '<rect x="5" y="6" width="30" height="28" rx="6" fill="#0d1b32" stroke="' + c + '" stroke-width="2.4"/><path d="M10 26l3-11 7 5 7-5 3 11H10Z" fill="' + c + '"/>';
+      break;
+    case "star":
+      shape = '<circle cx="20" cy="20" r="16" fill="#0d1b32" stroke="' + c + '" stroke-width="2.4"/><path d="M20 9l3.3 6.7 7.4 1.1-5.4 5.2 1.3 7.4L20 26l-6.6 3.4 1.3-7.4-5.4-5.2 7.4-1.1L20 9Z" fill="' + c + '"/>';
+      break;
+    case "diamond":
+      shape = '<polygon points="20,3 36,20 20,37 4,20" fill="#0d1b32" stroke="' + c + '" stroke-width="2.5"/><polygon points="20,12 28,20 20,28 12,20" fill="' + c + '"/>';
+      break;
+    case "flame":
+      shape = '<path d="M20 4l13 8v12c0 7-6 11-13 13-7-2-13-6-13-13V12l13-8Z" fill="#0d1b32" stroke="' + c + '" stroke-width="2.4"/><path d="M20 10c4 5 7 8 7 13a7 7 0 0 1-14 0c0-3 1.5-5 3-7 0 2 1 3 2 3 0-3 1-6 2-9Z" fill="' + c + '"/>';
+      break;
+    default:
+      shape = '<path d="M20 4l14 5v11c0 8-6 13-14 16C12 33 6 28 6 20V9l14-5Z" fill="#0d1b32" stroke="' + c + '" stroke-width="2.6"/><path d="M13 20l5 5 9-10" stroke="' + c + '" stroke-width="2.8" fill="none" stroke-linecap="round"/>';
+  }
+  return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' + shape + "</svg>";
+}
+
+function tourSeedOrder(size) {
+  let order = [1, 2];
+  while (order.length < size) {
+    const next = [];
+    const sum = order.length * 2 + 1;
+    for (const s of order) next.push(s, sum - s);
+    order = next;
+  }
+  return order;
+}
+
+function tourKnockoutRoundLabel(size, roundIdx, totalRounds) {
+  const remaining = totalRounds - roundIdx;
+  if (remaining === 1) return "Championship Final";
+  if (remaining === 2) return "Semifinals";
+  if (remaining === 3) return "Quarterfinals";
+  if (remaining === 4) return "Round of 16";
+  return "Round " + (roundIdx + 1);
+}
+
+function buildSingleElimBracket(teams) {
+  const size = teams.length;
+  const totalRounds = Math.log2(size);
+  const bySeed = new Map(teams.map((t) => [t.seed, t]));
+  const seeds = tourSeedOrder(size);
+  const rounds = [];
+  for (let r = 0; r < totalRounds; r++) {
+    const count = size / 2 ** (r + 1);
+    const label = tourKnockoutRoundLabel(size, r, totalRounds);
+    const round = [];
+    for (let i = 0; i < count; i++) {
+      round.push({
+        id: "M-R" + (r + 1) + "-" + (i + 1),
+        bracket: "main",
+        round: r,
+        roundKey: "main-" + r,
+        roundLabel: label,
+        label: count === 1 ? label : label + " · M" + (i + 1),
+        teamAId: null,
+        teamBId: null,
+        scoreA: null,
+        scoreB: null,
+        winnerId: null,
+        status: "pending",
+        nextMatchId: null,
+        nextSlot: null,
+        loserNextMatchId: null,
+        loserNextSlot: null,
+        isFinal: count === 1,
+      });
+    }
+    rounds.push(round);
+  }
+  // Link winners forward
+  for (let r = 0; r < totalRounds - 1; r++) {
+    for (let i = 0; i < rounds[r].length; i++) {
+      rounds[r][i].nextMatchId = rounds[r + 1][Math.floor(i / 2)].id;
+      rounds[r][i].nextSlot = i % 2 === 0 ? "A" : "B";
+    }
+  }
+  // Seed round 0
+  for (let i = 0; i < rounds[0].length; i++) {
+    rounds[0][i].teamAId = bySeed.get(seeds[i * 2])?.id || null;
+    rounds[0][i].teamBId = bySeed.get(seeds[i * 2 + 1])?.id || null;
+    if (rounds[0][i].teamAId && rounds[0][i].teamBId) rounds[0][i].status = "ready";
+  }
+  return rounds.flat();
+}
+
+function buildDoubleElimBracket(teams) {
+  const size = teams.length;
+  const k = Math.log2(size);
+  const bySeed = new Map(teams.map((t) => [t.seed, t]));
+  const seeds = tourSeedOrder(size);
+  const wRounds = [];
+  for (let r = 0; r < k; r++) {
+    const count = size / 2 ** (r + 1);
+    const label = r === k - 1 ? "Winners Final" : "Winners R" + (r + 1);
+    const round = [];
+    for (let i = 0; i < count; i++) {
+      round.push({
+        id: "W-R" + (r + 1) + "-" + (i + 1),
+        bracket: "winners",
+        round: r,
+        roundKey: "w-" + r,
+        roundLabel: label,
+        label: count === 1 ? label : label + " · M" + (i + 1),
+        teamAId: null,
+        teamBId: null,
+        scoreA: null,
+        scoreB: null,
+        winnerId: null,
+        status: "pending",
+        nextMatchId: null,
+        nextSlot: null,
+        loserNextMatchId: null,
+        loserNextSlot: null,
+        isFinal: false,
+      });
+    }
+    wRounds.push(round);
+  }
+  for (let r = 0; r < k - 1; r++) {
+    for (let i = 0; i < wRounds[r].length; i++) {
+      wRounds[r][i].nextMatchId = wRounds[r + 1][Math.floor(i / 2)].id;
+      wRounds[r][i].nextSlot = i % 2 === 0 ? "A" : "B";
+    }
+  }
+  for (let i = 0; i < wRounds[0].length; i++) {
+    wRounds[0][i].teamAId = bySeed.get(seeds[i * 2])?.id || null;
+    wRounds[0][i].teamBId = bySeed.get(seeds[i * 2 + 1])?.id || null;
+    if (wRounds[0][i].teamAId && wRounds[0][i].teamBId) wRounds[0][i].status = "ready";
+  }
+
+  const lRoundCount = 2 * (k - 1);
+  const lRounds = [];
+  for (let lr = 0; lr < lRoundCount; lr++) {
+    const count = size / 2 ** (Math.floor(lr / 2) + 2);
+    const label = lr === lRoundCount - 1 ? "Losers Final" : "Losers R" + (lr + 1);
+    const round = [];
+    for (let i = 0; i < count; i++) {
+      round.push({
+        id: "L-R" + (lr + 1) + "-" + (i + 1),
+        bracket: "losers",
+        round: lr,
+        roundKey: "l-" + lr,
+        roundLabel: label,
+        label: count === 1 ? label : label + " · M" + (i + 1),
+        teamAId: null,
+        teamBId: null,
+        scoreA: null,
+        scoreB: null,
+        winnerId: null,
+        status: "pending",
+        nextMatchId: null,
+        nextSlot: null,
+        loserNextMatchId: null,
+        loserNextSlot: null,
+        isFinal: false,
+      });
+    }
+    lRounds.push(round);
+  }
+  // Link Losers round winners forward
+  for (let lr = 0; lr < lRoundCount - 1; lr++) {
+    if (lr % 2 === 0) {
+      // Next is odd dropdown round (same count -> slot A)
+      for (let i = 0; i < lRounds[lr].length; i++) {
+        lRounds[lr][i].nextMatchId = lRounds[lr + 1][i].id;
+        lRounds[lr][i].nextSlot = "A";
+      }
+    } else {
+      // Next is even consolidation round (half count)
+      for (let i = 0; i < lRounds[lr].length; i++) {
+        lRounds[lr][i].nextMatchId = lRounds[lr + 1][Math.floor(i / 2)].id;
+        lRounds[lr][i].nextSlot = i % 2 === 0 ? "A" : "B";
+      }
+    }
+  }
+  // Drop losers from Winners round 0 into Losers round 0
+  for (let i = 0; i < wRounds[0].length; i++) {
+    wRounds[0][i].loserNextMatchId = lRounds[0][Math.floor(i / 2)].id;
+    wRounds[0][i].loserNextSlot = i % 2 === 0 ? "A" : "B";
+  }
+  // Drop losers from Winners rounds 1..k-1 into odd Losers rounds (reversed to avoid immediate rematch)
+  for (let wr = 1; wr < k; wr++) {
+    const lr = 2 * wr - 1;
+    const target = lRounds[lr];
+    for (let i = 0; i < wRounds[wr].length; i++) {
+      wRounds[wr][i].loserNextMatchId = target[target.length - 1 - i].id;
+      wRounds[wr][i].loserNextSlot = "B";
+    }
+  }
+  const grandFinal = {
+    id: "GF-1",
+    bracket: "grand",
+    round: 0,
+    roundKey: "gf",
+    roundLabel: "Grand Final",
+    label: "Championship Final",
+    teamAId: null,
+    teamBId: null,
+    scoreA: null,
+    scoreB: null,
+    winnerId: null,
+    status: "pending",
+    nextMatchId: null,
+    nextSlot: null,
+    loserNextMatchId: null,
+    loserNextSlot: null,
+    isFinal: true,
+  };
+  wRounds[k - 1][0].nextMatchId = grandFinal.id;
+  wRounds[k - 1][0].nextSlot = "A";
+  lRounds[lRoundCount - 1][0].nextMatchId = grandFinal.id;
+  lRounds[lRoundCount - 1][0].nextSlot = "B";
+  return [...wRounds.flat(), ...lRounds.flat(), grandFinal];
+}
+
+function buildRoundRobinSchedule(teams) {
+  const arr = teams.map((t) => t.id);
+  const n = arr.length;
+  const matches = [];
+  const rounds = n - 1;
+  for (let r = 0; r < rounds; r++) {
+    for (let i = 0; i < n / 2; i++) {
+      const a = arr[i];
+      const b = arr[n - 1 - i];
+      matches.push({
+        id: "RR-R" + (r + 1) + "-" + (i + 1),
+        bracket: "league",
+        round: r,
+        roundKey: "rr-" + r,
+        roundLabel: "Matchday " + (r + 1),
+        label: "MD " + (r + 1) + " · M" + (i + 1),
+        teamAId: r % 2 === 0 ? a : b,
+        teamBId: r % 2 === 0 ? b : a,
+        scoreA: null,
+        scoreB: null,
+        winnerId: null,
+        status: "ready",
+        nextMatchId: null,
+        nextSlot: null,
+        loserNextMatchId: null,
+        loserNextSlot: null,
+        isFinal: false,
+      });
+    }
+    const fixed = arr[0];
+    const rest = arr.slice(1);
+    rest.unshift(rest.pop());
+    arr.splice(0, arr.length, fixed, ...rest);
+  }
+  return matches;
+}
+
+function validateTournamentConfig(cfg, teams) {
+  if (!cfg || !String(cfg.name || "").trim()) {
+    return { ok: false, error: "Please enter a tournament name." };
+  }
+  if (!["single", "double", "roundrobin"].includes(cfg.format)) {
+    return { ok: false, error: "Invalid tournament format." };
+  }
+  if (![4, 8, 16].includes(Number(cfg.size))) {
+    return { ok: false, error: "Team count must be 4, 8, or 16." };
+  }
+  if (!["1v1", "2v2"].includes(cfg.teamSize)) {
+    return { ok: false, error: "Team size must be 1v1 or 2v2." };
+  }
+  if (!Array.isArray(teams) || teams.length !== Number(cfg.size)) {
+    return { ok: false, error: "Registered team count must match tournament size." };
+  }
+  const seen = new Set();
+  for (const t of teams) {
+    const clean = String(t.name || "").trim();
+    if (!clean) return { ok: false, error: "Every team must have a non-empty name." };
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return { ok: false, error: 'Duplicate team name: "' + clean + '".' };
+    seen.add(key);
+  }
+  if (!teams.some((t) => t.isPlayer)) {
+    return { ok: false, error: "At least one team must be assigned to the player." };
+  }
+  return { ok: true };
+}
+
+function createTournamentState(cfg, rawTeams, playerTeamId) {
+  const teams = rawTeams.map((t, idx) => ({
+    id: t.id || "team-" + (idx + 1),
+    name: String(t.name || "Team " + (idx + 1)).trim().slice(0, 18),
+    emblem: t.emblem || "shield",
+    color: /^#[0-9a-f]{6}$/i.test(String(t.color || "")) ? t.color : "#49e4ff",
+    seed: Number(t.seed) || idx + 1,
+    isPlayer: t.id === playerTeamId || !!t.isPlayer,
+    roster: Array.isArray(t.roster) && t.roster.length ? t.roster.slice(0, 2) : ["Pilot"],
+    eliminated: false,
+    stats: { played: 0, won: 0, lost: 0, drawn: 0, gf: 0, ga: 0, gd: 0, pts: 0 },
+  }));
+  const matches =
+    cfg.format === "double"
+      ? buildDoubleElimBracket(teams)
+      : cfg.format === "roundrobin"
+        ? buildRoundRobinSchedule(teams)
+        : buildSingleElimBracket(teams);
+  return {
+    id: "tour-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+    name: String(cfg.name || "Turbo Cup").trim().slice(0, 32),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    completedAt: null,
+    config: {
+      format: cfg.format,
+      size: Number(cfg.size),
+      teamSize: cfg.teamSize,
+      duration: Number(cfg.duration) || 180,
+      arena: cfg.arena || "neon",
+      difficulty: cfg.difficulty || "normal",
+      tiebreak: cfg.tiebreak === "draw" && cfg.format === "roundrobin" ? "draw" : "overtime",
+    },
+    teams,
+    matches,
+    playerStats: {},
+    status: "active",
+    championId: null,
+    runnerUpId: null,
+    playerPlacement: null,
+    lastPlayedMatchId: null,
+  };
+}
+
+function computeTournamentStandings(state) {
+  return [...state.teams].sort((a, b) => {
+    if (state.championId === a.id) return -1;
+    if (state.championId === b.id) return 1;
+    if (state.runnerUpId === a.id) return -1;
+    if (state.runnerUpId === b.id) return 1;
+    if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+    return (
+      b.stats.pts - a.stats.pts ||
+      b.stats.gd - a.stats.gd ||
+      b.stats.gf - a.stats.gf ||
+      b.stats.won - a.stats.won ||
+      a.seed - b.seed
+    );
+  });
+}
+
+function recordTournamentMatchResult(state, matchId, blueScore, orangeScore, opts = {}) {
+  if (!state || state.status !== "active") return { ok: false, error: "Tournament not active." };
+  const m = state.matches.find((x) => x.id === matchId);
+  if (!m || m.status !== "ready") return { ok: false, error: "Match is not ready." };
+  const teamA = state.teams.find((x) => x.id === m.teamAId);
+  const teamB = state.teams.find((x) => x.id === m.teamBId);
+  if (!teamA || !teamB) return { ok: false, error: "Match teams missing." };
+
+  let scoreA = Number(blueScore);
+  let scoreB = Number(orangeScore);
+  if (opts.blueTeamId && opts.orangeTeamId && opts.blueTeamId === m.teamBId && opts.orangeTeamId === m.teamAId) {
+    scoreA = Number(orangeScore);
+    scoreB = Number(blueScore);
+  }
+  if (!Number.isFinite(scoreA) || !Number.isFinite(scoreB) || scoreA < 0 || scoreB < 0) {
+    return { ok: false, error: "Invalid score." };
+  }
+  const knockout = isKnockoutFormat(state.config.format);
+  if (knockout && scoreA === scoreB) {
+    return { ok: false, error: "Knockout matches cannot end in a draw." };
+  }
+
+  m.scoreA = Math.floor(scoreA);
+  m.scoreB = Math.floor(scoreB);
+  m.status = "done";
+  const winnerId = scoreA > scoreB ? teamA.id : scoreB > scoreA ? teamB.id : null;
+  const loserId = winnerId ? (winnerId === teamA.id ? teamB.id : teamA.id) : null;
+  m.winnerId = winnerId;
+
+  // Update team statistics
+  teamA.stats.played++;
+  teamB.stats.played++;
+  teamA.stats.gf += m.scoreA;
+  teamA.stats.ga += m.scoreB;
+  teamB.stats.gf += m.scoreB;
+  teamB.stats.ga += m.scoreA;
+  teamA.stats.gd = teamA.stats.gf - teamA.stats.ga;
+  teamB.stats.gd = teamB.stats.gf - teamB.stats.ga;
+  if (winnerId === teamA.id) {
+    teamA.stats.won++;
+    teamA.stats.pts += 3;
+    teamB.stats.lost++;
+  } else if (winnerId === teamB.id) {
+    teamB.stats.won++;
+    teamB.stats.pts += 3;
+    teamA.stats.lost++;
+  } else {
+    teamA.stats.drawn++;
+    teamB.stats.drawn++;
+    teamA.stats.pts += 1;
+    teamB.stats.pts += 1;
+  }
+
+  // Record REAL player stats only from live played matches (never fabricate sim player stats).
+  if (opts.liveResult && Array.isArray(opts.liveResult.players)) {
+    const live = opts.liveResult;
+    const blueTeam = state.teams.find((x) => x.id === opts.blueTeamId) || teamA;
+    const orangeTeam = state.teams.find((x) => x.id === opts.orangeTeamId) || teamB;
+    for (const p of live.players) {
+      const teamObj = p.team === "blue" ? blueTeam : orangeTeam;
+      const key = teamObj.id + ":" + p.slot;
+      if (!state.playerStats[key]) {
+        state.playerStats[key] = {
+          key,
+          name: p.name,
+          teamId: teamObj.id,
+          teamName: teamObj.name,
+          goals: 0,
+          assists: 0,
+          saves: 0,
+          shots: 0,
+          mvps: 0,
+          wins: 0,
+        };
+      }
+      const entry = state.playerStats[key];
+      entry.name = p.name;
+      entry.goals += p.goals || 0;
+      entry.assists += p.assists || 0;
+      entry.saves += p.saves || 0;
+      entry.shots += p.shots || 0;
+      if (live.mvp === p.slot) entry.mvps++;
+      if (live.winner && live.winner === p.team) entry.wins++;
+    }
+  }
+
+  // Propagate winners & losers
+  const placeInMatch = (targetId, slotKey, tId) => {
+    if (!targetId || !tId) return;
+    const next = state.matches.find((x) => x.id === targetId);
+    if (!next) return;
+    if (slotKey === "A") next.teamAId = tId;
+    else next.teamBId = tId;
+    if (next.teamAId && next.teamBId && next.status === "pending") next.status = "ready";
+  };
+  if (knockout && winnerId && loserId) {
+    placeInMatch(m.nextMatchId, m.nextSlot, winnerId);
+    if (m.loserNextMatchId) {
+      placeInMatch(m.loserNextMatchId, m.loserNextSlot, loserId);
+    } else if (!m.isFinal) {
+      const loser = state.teams.find((x) => x.id === loserId);
+      if (loser) loser.eliminated = true;
+    } else {
+      const loser = state.teams.find((x) => x.id === loserId);
+      if (loser) loser.eliminated = true;
+    }
+  }
+
+  // Check completion
+  if (knockout && m.isFinal && winnerId) {
+    state.status = "completed";
+    state.championId = winnerId;
+    state.runnerUpId = loserId;
+    state.completedAt = Date.now();
+  } else if (!knockout && state.matches.every((x) => x.status === "done")) {
+    const ranked = computeTournamentStandings(state);
+    state.status = "completed";
+    state.championId = ranked[0]?.id || null;
+    state.runnerUpId = ranked[1]?.id || null;
+    state.completedAt = Date.now();
+  }
+
+  const pTeam = state.teams.find((x) => x.isPlayer);
+  if (pTeam) {
+    const ranked = computeTournamentStandings(state);
+    const pos = ranked.findIndex((x) => x.id === pTeam.id);
+    if (pos >= 0) state.playerPlacement = pos + 1;
+  }
+  state.updatedAt = Date.now();
+  return { ok: true, winnerId, loserId };
+}
+
+function simulateTournamentMatch(state, matchId, rng = Math.random) {
+  const m = state.matches.find((x) => x.id === matchId);
+  if (!m || m.status !== "ready") return { ok: false, error: "Match not ready." };
+  const teamA = state.teams.find((x) => x.id === m.teamAId);
+  const teamB = state.teams.find((x) => x.id === m.teamBId);
+  if (!teamA || !teamB) return { ok: false, error: "Missing teams." };
+  const maxBase = state.config.teamSize === "2v2" ? 5 : 4;
+  // Subtle seed advantage for realism without locking upsets out.
+  const edgeA = (teamB.seed - teamA.seed) * 0.06;
+  let scoreA = Math.max(0, Math.round(rng() * maxBase + edgeA));
+  let scoreB = Math.max(0, Math.round(rng() * maxBase - edgeA));
+  if (isKnockoutFormat(state.config.format) && scoreA === scoreB) {
+    if (rng() < 0.5 + Math.max(-0.15, Math.min(0.15, edgeA))) scoreA++;
+    else scoreB++;
+  }
+  return recordTournamentMatchResult(state, matchId, scoreA, scoreB);
+}
+
+function validateSavedTournament(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (typeof raw.id !== "string" || typeof raw.name !== "string") return null;
+  if (!raw.config || !Array.isArray(raw.teams) || !Array.isArray(raw.matches)) return null;
+  if (!["single", "double", "roundrobin"].includes(raw.config.format)) return null;
+  if (![4, 8, 16].includes(Number(raw.config.size))) return null;
+  if (raw.teams.length !== Number(raw.config.size)) return null;
+  if (!raw.matches.length) return null;
+  if (!["active", "completed"].includes(raw.status)) return null;
+  if (raw.status === "completed" && !raw.championId) return null;
+  return raw;
 }
 
 // Optional LAN host. Run "node script.js" and open the printed address on the Mac.
