@@ -350,6 +350,10 @@
               Change settings before kickoff or after a match.
             </p>
           </section>
+          <section id="gameCarCustomization" class="panel side car-customization" aria-labelledby="gameCarTitle">
+            <h2 id="gameCarTitle">Car Customization</h2>
+            <p class="hint">Choose how each car looks in 2v2 matches.</p>
+          </section>
           <section class="panel side">
             <p class="eyebrow">03 / CONTROLS</p>
             <h2>Master the pitch</h2>
@@ -380,7 +384,10 @@
       <h1 class="browser-pad-heading">Arena <em>controller</em></h1>
       <section class="panel pad" aria-label="Arena controller">
         <div class="padhead">
-          <span id="padTeam">BLUE TEAM</span>
+          <div class="pad-player">
+            <span id="padCarColor" hidden></span>
+            <span id="padTeam">BLUE TEAM</span>
+          </div>
           <div class="padhead-right">
             <b id="remotePhase">OFFLINE</b>
             <button
@@ -584,6 +591,11 @@
             placeholder="Your name (shown on car)"
           />
 
+          <section id="padCarCustomization" class="car-customization" aria-labelledby="padCarTitle">
+            <h2 id="padCarTitle">Car Customization</h2>
+            <p class="hint">Choose your assigned car’s color for 2v2.</p>
+          </section>
+
           <p class="pad-sec-label">MATCH SETUP</p>
           <label for="padMode">Game mode</label>
           <select id="padMode">
@@ -676,6 +688,32 @@
       </section>
       <a class="back" href="index.html">← Open arena</a>
     </main>
+    <template id="carCustomizationEditor">
+      <div class="car-editor">
+        <div class="car-slots" role="group" aria-label="Choose a car"></div>
+        <div class="car-preview">
+          <canvas width="240" height="136" aria-hidden="true"></canvas>
+          <div>
+            <strong class="car-preview-player"></strong>
+            <span class="car-preview-team"></span>
+          </div>
+        </div>
+        <fieldset class="car-color-controls">
+          <legend>Preset colors</legend>
+          <div class="car-swatches"></div>
+          <form class="car-hex">
+            <input type="color" aria-label="Custom color picker" />
+            <input type="text" aria-label="Custom HEX color" maxlength="7" placeholder="#RRGGBB" spellcheck="false" autocomplete="off" />
+            <button type="submit">Apply</button>
+          </form>
+          <div class="car-color-actions">
+            <button type="button" class="car-randomize">Randomize colors</button>
+            <button type="button" class="car-reset">Reset to defaults</button>
+          </div>
+        </fieldset>
+        <p class="car-color-status" role="status"></p>
+      </div>
+    </template>
     <footer>TURBO-ARENA · CAR FOOTBALL</footer>
   </body>
 </html>

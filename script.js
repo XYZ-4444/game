@@ -3,6 +3,25 @@
 if (typeof window === "undefined") startLanHost();
 else startBrowserGame();
 
+function normalizeCarColor(raw) {
+  if (typeof raw !== "string") return null;
+  const digits = raw.trim().replace(/^#/, "");
+  return /^[0-9a-f]{6}$/i.test(digits) ? "#" + digits.toUpperCase() : null;
+}
+
+function readCarColorEdit(message) {
+  const color = normalizeCarColor(message.color);
+  const request = message.request;
+  if (
+    color &&
+    typeof request === "string" &&
+    /^[a-z0-9]{1,16}-\d{1,10}$/.test(request)
+  ) {
+    return { color, request };
+  }
+  return null;
+}
+
 function startBrowserGame() {
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
@@ -15,6 +34,7 @@ function startBrowserGame() {
     orange: "ORANGE P1",
     orange2: "ORANGE P2",
   };
+<<<<<<< HEAD
   const SLOT_SHORT = { blue: "B1", blue2: "B2", orange: "O1", orange2: "O2" };
   const SLOT_COLOR = {
     blue: "#49e4ff",
@@ -22,6 +42,35 @@ function startBrowserGame() {
     orange: "#ff9a51",
     orange2: "#ff4f33",
   };
+=======
+  const PLAYER_ID = { blue: "P1", blue2: "P2", orange: "P3", orange2: "P4" };
+  const TEAM_COLOR = { blue: "#49e4ff", orange: "#ff9a51" };
+  const CAR_COLOR_KEY = "turbo-arena-car-colors";
+  const DEFAULT_CAR_COLORS = {
+    blue: "#316BFF",
+    blue2: "#00E5FF",
+    orange: "#FF364F",
+    orange2: "#FF9B24",
+  };
+  const CAR_PALETTE = [
+    ["Electric Blue", DEFAULT_CAR_COLORS.blue],
+    ["Cyan", DEFAULT_CAR_COLORS.blue2],
+    ["Red", DEFAULT_CAR_COLORS.orange],
+    ["Orange", DEFAULT_CAR_COLORS.orange2],
+    ["Gold", "#F8E236"],
+    ["Lime", "#9BEA49"],
+    ["Emerald", "#13C483"],
+    ["Teal", "#008787"],
+    ["Violet", "#824CFF"],
+    ["Magenta", "#E338C7"],
+    ["Pink", "#FF91C1"],
+    ["Lavender", "#BEADFF"],
+    ["Ice", "#E7F3FF"],
+    ["Slate", "#64758F"],
+    ["Navy", "#213567"],
+    ["Copper", "#AD5839"],
+  ];
+>>>>>>> 4617f6a (Chaged car color)
   const slotTeam = (s) => (s.startsWith("orange") ? "orange" : "blue");
   const slotColor = (s) => SLOT_COLOR[s] || "#49e4ff";
   const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
@@ -94,6 +143,21 @@ function startBrowserGame() {
     phoneSlot ||
     (ALL_SLOTS.includes(params.get("team")) ? params.get("team") : "blue");
   const role = isPad ? "controller" : "game";
+  let carColors = { ...DEFAULT_CAR_COLORS };
+  if (!isPad) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CAR_COLOR_KEY));
+      const colors = Object.fromEntries(
+        ALL_SLOTS.map((s) => [s, normalizeCarColor(saved?.[s])]),
+      );
+      if (ALL_SLOTS.every((s) => colors[s] && !carColorConflict(colors, s, colors[s]))) {
+        carColors = colors;
+      }
+    } catch {}
+  }
+  const carColorReplies = {};
+  let refreshCarEditor = () => {};
+  let keyboardCar = null;
   const id = Math.random().toString(36).slice(2);
   const channel =
     !phoneTicket && typeof BroadcastChannel === "function"
@@ -140,6 +204,244 @@ function startBrowserGame() {
   function post(type, extra = {}) {
     channel?.postMessage({ type, id, role, slot, ...extra });
     socket?.send({ type, ...extra });
+  }
+
+  function colorLab(hex) {
+    // OKLab separates colors by perceived lightness and hue.
+    const [r, g, b] = [1, 3, 5].map((offset) => {
+      const value = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    const l = Math.cbrt(0.41222147 * r + 0.53633254 * g + 0.05144599 * b);
+    const m = Math.cbrt(0.21190350 * r + 0.68069955 * g + 0.10739696 * b);
+    const s = Math.cbrt(0.08830246 * r + 0.28171884 * g + 0.62997870 * b);
+    return [
+      0.21045426 * l + 0.79361779 * m - 0.00407205 * s,
+      1.97799850 * l - 2.42859221 * m + 0.45059371 * s,
+      0.02590404 * l + 0.78277177 * m - 0.80867577 * s,
+    ];
+  }
+
+  function carColorConflict(colors, selected, color) {
+    const [l, a, b] = colorLab(color);
+    return ALL_SLOTS.find((s) => {
+      if (s === selected || !colors[s]) return false;
+      const [otherL, otherA, otherB] = colorLab(colors[s]);
+      return Math.hypot(l - otherL, a - otherA, b - otherB) < 0.11;
+    }) || null;
+  }
+
+  function saveCarColors(colors) {
+    if (ALL_SLOTS.every((s) => carColors[s] === colors[s])) return;
+    carColors = colors;
+    try {
+      localStorage.setItem(CAR_COLOR_KEY, JSON.stringify(carColors));
+    } catch {}
+    refreshCarEditor();
+  }
+
+  function randomCarColor(colors, selected) {
+    const choices = CAR_PALETTE.map(([, color]) => color).filter(
+      (color) => color !== colors[selected] && !carColorConflict(colors, selected, color),
+    );
+    return choices[Math.floor(Math.random() * choices.length)];
+  }
+
+  function setupCarEditor() {
+    const root = $(isPad ? "padCarCustomization" : "gameCarCustomization");
+    root.append($("carCustomizationEditor").content.cloneNode(true));
+    const get = (selector) => root.querySelector(selector);
+    const slots = get(".car-slots");
+    const preview = get("canvas").getContext("2d");
+    const player = get(".car-preview-player");
+    const team = get(".car-preview-team");
+    const controls = get("fieldset");
+    const swatches = get(".car-swatches");
+    const picker = get('input[type="color"]');
+    const hex = get('input[type="text"]');
+    const status = get(".car-color-status");
+    const reset = get(".car-reset");
+    const randomize = get(".car-randomize");
+    const slotButtons = new Map();
+    const swatchButtons = new Map();
+    let selected = isPad ? slot : "blue";
+    let shownColor = null;
+    let pending = null;
+    let sequence = 0;
+    let wasOnline = false;
+    const currentColors = () => (isPad ? remoteState?.carColors : carColors) || DEFAULT_CAR_COLORS;
+
+    function previewColor(color) {
+      preview.clearRect(0, 0, 240, 136);
+      preview.save();
+      preview.translate(120, 68);
+      preview.scale(3, 3);
+      drawCarBody(preview, selected, color, true, true);
+      preview.restore();
+    }
+
+    function showColor(color) {
+      hex.value = picker.value = color;
+      previewColor(color);
+      for (const [value, button] of swatchButtons)
+        button.setAttribute("aria-pressed", String(color === value));
+    }
+
+    function showConflict(conflict) {
+      status.textContent = "Too close to " + PLAYER_ID[conflict] + "’s color. Choose another.";
+    }
+
+    function commit(color) {
+      if (!color) {
+        status.textContent = "Enter a six-digit HEX color, such as #316BFF.";
+        return;
+      }
+      const colors = currentColors();
+      const conflict = carColorConflict(colors, selected, color);
+      if (conflict) {
+        showColor(colors[selected]);
+        showConflict(conflict);
+        return;
+      }
+      showColor(color);
+      if (color === colors[selected]) {
+        status.textContent = "This color is already selected.";
+        return;
+      }
+      if (isPad) {
+        if (controls.disabled) return;
+        const request = id + "-" + ++sequence;
+        pending = { request, at: Date.now() };
+        controls.disabled = true;
+        status.textContent = "Applying color…";
+        post("action", { action: "car-color", color, request });
+      } else {
+        saveCarColors({ ...colors, [selected]: color });
+        status.textContent = PLAYER_ID[selected] + " color saved.";
+        sendState(true);
+      }
+    }
+
+    function pickSlot(s) {
+      selected = s;
+      player.textContent = isPad ? "▾ Your car · " + PLAYER_ID[s] : PLAYER_ID[s];
+      const side = slotTeam(s);
+      team.dataset.team = side;
+      team.textContent = side === "blue" ? "Blue team" : "Orange team";
+      shownColor = null;
+      status.textContent = "";
+      refreshCarEditor(wasOnline);
+    }
+
+    slots.hidden = isPad;
+    if (!isPad) {
+      for (const s of ALL_SLOTS) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = PLAYER_ID[s];
+        button.onclick = () => pickSlot(s);
+        slots.append(button);
+        slotButtons.set(s, button);
+      }
+    } else {
+      reset.textContent = "Reset my color";
+      randomize.textContent = "Randomize my color";
+    }
+    for (const [name, color] of CAR_PALETTE) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "car-swatch";
+      button.style.setProperty("--swatch", color);
+      button.title = name + " " + color;
+      button.setAttribute("aria-label", button.title);
+      button.onclick = () => commit(color);
+      swatches.append(button);
+      swatchButtons.set(color, button);
+    }
+    picker.oninput = () => {
+      hex.value = picker.value.toUpperCase();
+      previewColor(hex.value);
+    };
+    picker.onchange = () => commit(normalizeCarColor(picker.value));
+    hex.oninput = () => {
+      const color = normalizeCarColor(hex.value);
+      if (color) {
+        picker.value = color;
+        previewColor(color);
+      }
+    };
+    get("form").onsubmit = (event) => {
+      event.preventDefault();
+      commit(normalizeCarColor(hex.value));
+    };
+    reset.onclick = () => {
+      if (isPad) return commit(DEFAULT_CAR_COLORS[selected]);
+      saveCarColors({ ...DEFAULT_CAR_COLORS });
+      showColor(carColors[selected]);
+      status.textContent = "Default colors restored.";
+      sendState(true);
+    };
+    randomize.onclick = () => {
+      const colors = currentColors();
+      if (isPad) {
+        const color = randomCarColor(colors, selected);
+        if (color) commit(color);
+        else status.textContent = "No distinct preset is available. Try a custom HEX color.";
+        return;
+      }
+      const next = { ...colors };
+      for (const s of ALL_SLOTS) next[s] = randomCarColor(next, s) || next[s];
+      saveCarColors(next);
+      showColor(next[selected]);
+      status.textContent = "Car colors randomized.";
+      sendState(true);
+    };
+
+    refreshCarEditor = (online = false) => {
+      const colors = currentColors();
+      const color = colors[selected];
+      if (isPad) {
+        const chip = $("padCarColor");
+        const showChip = !!remoteState?.carColors && is2v2Mode(remoteState.mode);
+        if (chip.hidden === showChip) {
+          chip.hidden = !showChip;
+          updatePadHeader();
+        }
+        const ready = online && !!remoteState?.carColors;
+        if (pending) {
+          const reply = remoteState?.carColorReplies?.[slot];
+          if (reply?.request === pending.request) {
+            if (reply.conflict) showConflict(reply.conflict);
+            else status.textContent = "Car color saved.";
+          } else if (ready && Date.now() - pending.at < 2500) {
+            return;
+          } else {
+            status.textContent = "Color change unconfirmed. Try again when connected.";
+          }
+          pending = null;
+          shownColor = null;
+        }
+        if (controls.disabled === ready) controls.disabled = !ready;
+        if (!ready) status.textContent = "Connect to the arena to edit your color.";
+        else if (!wasOnline) status.textContent = "";
+        wasOnline = ready;
+        if (chip.title !== color) {
+          chip.style.setProperty("--swatch", color);
+          chip.title = color;
+          chip.setAttribute("role", "img");
+          chip.setAttribute("aria-label", "Your car color " + color);
+        }
+      }
+      if (shownColor !== color) {
+        shownColor = color;
+        showColor(color);
+      }
+      for (const [s, button] of slotButtons) {
+        button.style.setProperty("--swatch", colors[s]);
+        button.setAttribute("aria-pressed", String(s === selected));
+      }
+    };
+    pickSlot(selected);
   }
   const keyMap = {
       w: "up",
@@ -265,7 +567,9 @@ function startBrowserGame() {
     } catch {}
   }
   function updatePadHeader() {
-    const base = SLOT_LABEL[slot] || slot.toUpperCase() + " TEAM";
+    const base = is2v2Mode(remoteState?.mode)
+      ? PLAYER_ID[slot] + " · " + slotTeam(slot).toUpperCase()
+      : SLOT_LABEL[slot];
     $("padTeam").textContent = padPrefs.name
       ? padPrefs.name.toUpperCase() + " · " + base
       : base;
@@ -472,6 +776,7 @@ function startBrowserGame() {
     const a = routeKey(e);
     if (a) {
       e.preventDefault();
+      if (!isPad) keyboardCar = a[0];
       held.add(a.join(":"));
       inputChanged();
     } else if (!e.repeat && e.key.toLowerCase() === "p") {
@@ -518,6 +823,7 @@ function startBrowserGame() {
   function connection() {
     if (isPad) {
       const online = Date.now() - lastGame < 2200;
+      refreshCarEditor(online);
       $("dot").classList.toggle("online", online);
       $("connection").textContent = online
         ? "Arena connected"
@@ -711,6 +1017,15 @@ function startBrowserGame() {
       if (message.action === "pause") togglePause();
       if (message.action === "settings")
         applyRemoteSettings(message, message.slot);
+      if (message.action === "car-color" && message.role === "controller") {
+        const edit = readCarColorEdit(message);
+        if (edit && peer.slot === message.slot && ALL_SLOTS.includes(peer.slot)) {
+          const conflict = carColorConflict(carColors, peer.slot, edit.color);
+          carColorReplies[peer.slot] = { request: edit.request, conflict };
+          if (!conflict) saveCarColors({ ...carColors, [peer.slot]: edit.color });
+          sendState(true);
+        }
+      }
     }
     if (network) networkPeers.add(message.id);
     if (isNew) {
@@ -1109,6 +1424,20 @@ function startBrowserGame() {
                 true,
               );
             }
+          } else if (data.type === "action" && data.action === "car-color" &&
+                     kind === "ctrl" && slotConns.get(peerSlot)?.ctrl === conn) {
+            const edit = readCarColorEdit(data);
+            if (edit) receive(
+              {
+                type: "action",
+                action: "car-color",
+                id: peerId,
+                role: "controller",
+                slot: peerSlot,
+                ...edit,
+              },
+              true,
+            );
           } else if (data.type === "hello") {
             receive(
               { type: "hello", id: peerId, role: "controller", slot: peerSlot },
@@ -1774,6 +2103,8 @@ function startBrowserGame() {
         sound,
         perfHud: perf.showHud,
         names: { ...slotNames },
+        carColors,
+        carColorReplies: { ...carColorReplies },
         duration: Number($("duration").value) || 90,
         blue,
         orange,
@@ -2652,11 +2983,11 @@ function startBrowserGame() {
       ctx.stroke();
     }
   }
-  function rect(x, y, w, h, r, fill) {
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, r);
-    ctx.fill();
+  function rect(x, y, w, h, r, fill, target = ctx) {
+    target.fillStyle = fill;
+    target.beginPath();
+    target.roundRect(x, y, w, h, r);
+    target.fill();
   }
   function line(x, y, X, Y, color, width = 1) {
     ctx.strokeStyle = color;
@@ -2693,8 +3024,104 @@ function startBrowserGame() {
       }
     }
   }
+<<<<<<< HEAD
   function drawCar(c) {
     const color = slotColor(c.slot);
+=======
+  function drawCarBody(target, carSlot, color, outlined, glow) {
+    target.fillStyle = "#02050b";
+    target.fillRect(-17, -17, 11, 7);
+    target.fillRect(7, -17, 11, 7);
+    target.fillRect(-17, 10, 11, 7);
+    target.fillRect(7, 10, 11, 7);
+    if (glow) {
+      target.shadowColor = color;
+      target.shadowBlur = 12;
+    }
+    rect(-22, -12, 44, 24, 6, color, target);
+    if (glow) target.shadowBlur = 0;
+    if (outlined) {
+      target.strokeStyle = "#050b13";
+      target.lineWidth = 3;
+      target.stroke();
+      target.beginPath();
+      target.roundRect(-24, -14, 48, 28, 8);
+      target.strokeStyle = color;
+      target.lineWidth = 1.5;
+      target.stroke();
+    }
+    rect(-7, -9, 14, 18, 4, "#112538", target);
+    if (carSlot.endsWith("2")) {
+      rect(8, -2, 12, 4, 2, "#ffffffb8", target);
+    }
+    rect(-19, -8, 8, 16, 3, "#294559", target);
+    rect(14, -9, 5, 6, 2, "#f4ffff", target);
+    rect(14, 3, 5, 6, 2, "#f4ffff", target);
+    rect(-22, -10, 4, 5, 1, "#fb4566", target);
+    rect(-22, 5, 4, 5, 1, "#fb4566", target);
+  }
+
+  function currentPlayerSlot() {
+    if (keyboardCar && !isBotSlot(keyboardCar) && !live(keyboardCar))
+      return keyboardCar;
+    const now = Date.now();
+    let onlyPhone = null;
+    for (const peer of peers.values()) {
+      if (!ALL_SLOTS.includes(peer.slot) || now - peer.time >= 2200) continue;
+      if (onlyPhone && onlyPhone !== peer.slot) return null;
+      onlyPhone = peer.slot;
+    }
+    return onlyPhone || "blue";
+  }
+
+  function drawPlayerMarker(c, currentSlot) {
+    const y = c.y - 32;
+    ctx.save();
+    ctx.translate(c.x, y);
+    rect(-21, -8, 42, 17, 6, "#08101a");
+    ctx.fillStyle = TEAM_COLOR[c.team];
+    if (c.team === "blue") {
+      circle(-12, 0, 3, TEAM_COLOR.blue);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-12, -4);
+      ctx.lineTo(-8, 0);
+      ctx.lineTo(-12, 4);
+      ctx.lineTo(-16, 0);
+      ctx.fill();
+    }
+    ctx.font = "800 12px system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f4f9ff";
+    ctx.fillText(PLAYER_ID[c.slot], 5, 0);
+    const bot = isBotSlot(c.slot);
+    const name = slotNames[c.slot] || (bot ? "BOT" : "");
+    if (name) {
+      ctx.font = "bold 10px system-ui";
+      ctx.strokeStyle = "#08101a";
+      ctx.lineWidth = 3;
+      ctx.strokeText(name.toUpperCase(), 0, -15);
+      ctx.fillText(name.toUpperCase(), 0, -15);
+    }
+    if (c.slot === currentSlot) {
+      const tip = name ? -23 : -11;
+      ctx.beginPath();
+      ctx.moveTo(-5, tip - 6);
+      ctx.lineTo(5, tip - 6);
+      ctx.lineTo(0, tip);
+      ctx.closePath();
+      ctx.strokeStyle = "#08101a";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawCar(c, two, currentSlot) {
+    const color = two ? carColors[c.slot] : TEAM_COLOR[c.team];
+>>>>>>> 4617f6a (Chaged car color)
     const useGlow = graphics === "high";
     const trs = c.trail;
     for (let i = 0; i < trs.length; i++) {
@@ -2722,6 +3149,7 @@ function startBrowserGame() {
       ctx.lineTo(-19, 4);
       ctx.fill();
     }
+<<<<<<< HEAD
     if (c.slot === "blue2") {
       // B2: Pointed open-wheel Formula / Interceptor wedge.
       ctx.fillStyle = "#02050b";
@@ -2829,25 +3257,20 @@ function startBrowserGame() {
       rect(-22, -10, 4, 5, 1, "#fb4566");
       rect(-22, 5, 4, 5, 1, "#fb4566");
     }
+=======
+    drawCarBody(ctx, c.slot, color, two, useGlow);
+>>>>>>> 4617f6a (Chaged car color)
     ctx.restore();
-    ctx.font = "bold 10px system-ui";
-    ctx.textAlign = "center";
-    ctx.fillStyle = color;
-    const customLabel = slotNames[c.slot];
-    const label = customLabel
-      ? customLabel.toUpperCase()
-      : is2v2Mode(matchMode)
-        ? c.slot === "blue" && !isBotSlot(c.slot)
-          ? "YOU"
-          : isBotSlot(c.slot)
-            ? SLOT_SHORT[c.slot] + "·BOT"
-            : SLOT_SHORT[c.slot]
-        : c.team === "blue"
-          ? "YOU"
-          : isBotSlot(c.slot)
-            ? "BOT"
-            : "P2";
-    ctx.fillText(label, c.x, c.y - 26);
+    if (two) {
+      drawPlayerMarker(c, currentSlot);
+    } else {
+      ctx.font = "bold 10px system-ui";
+      ctx.textAlign = "center";
+      ctx.fillStyle = color;
+      const label = slotNames[c.slot]?.toUpperCase() ||
+        (c.team === "blue" ? "YOU" : isBotSlot(c.slot) ? "BOT" : "P2");
+      ctx.fillText(label, c.x, c.y - 26);
+    }
     if (c.cool > 0) {
       ctx.fillStyle = "#ffffff33";
       ctx.fillRect(c.x - 15, c.y + 23, 30, 2);
@@ -2893,7 +3316,9 @@ function startBrowserGame() {
       );
     }
     drawField();
-    for (let i = 0; i < cars.length; i++) drawCar(cars[i]);
+    const two = is2v2Mode(matchMode);
+    const currentSlot = two ? currentPlayerSlot() : null;
+    for (let i = 0; i < cars.length; i++) drawCar(cars[i], two, currentSlot);
     drawBall();
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
@@ -3073,6 +3498,7 @@ function startBrowserGame() {
     }
     syncPadFullscreen();
   }
+  setupCarEditor();
   if (isPad) {
     $("controller").hidden = false;
     if (phoneTicket) setupThumbstick();
@@ -3303,11 +3729,11 @@ function startBrowserGame() {
         dot.id = "qrDot-" + s;
         dot.classList.toggle("online", live(s));
         const txt = document.createElement("span");
-        txt.textContent = SLOT_LABEL[s];
+        txt.textContent = PLAYER_ID[s] + " · " + slotTeam(s).toUpperCase();
         head.append(dot, txt);
         const img = document.createElement("img");
         img.src = opt[s].qr;
-        img.alt = SLOT_LABEL[s] + " phone QR code";
+        img.alt = txt.textContent + " phone QR code";
         card.append(head, img);
         grid.append(card);
       }
@@ -3565,6 +3991,9 @@ function startLanHost() {
       ["start", "pause"].includes(message.action)
     ) {
       deliver("game", { ...from, type: "action", action: message.action });
+    } else if (message.type === "action" && message.action === "car-color") {
+      const edit = readCarColorEdit(message);
+      if (edit) deliver("game", { ...from, type: "action", action: "car-color", ...edit });
     } else if (message.type === "action" && message.action === "settings") {
       const fields = {};
       if (validModes.includes(message.mode)) fields.mode = message.mode;
