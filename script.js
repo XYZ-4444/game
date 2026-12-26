@@ -227,6 +227,8 @@ const AUDIO_EVENTS = {
   carHit: [112, 47, 0.20, "triangle", 0.67, 0.16],
   carWall: [86, 42, 0.22, "triangle", 0.75, 0.15],
   boost: [110, 380, 0.23, "triangle", 0.44, 0.105],
+  boostRelease: [320, 96, 0.19, "triangle", 0.28, 0.06],
+  boostLow: [520, 390, 0.12, "sine", 0, 0.055],
   empty: [270, 110, 0.19, "triangle", 0.18, 0.075],
   dash: [160, 430, 0.15, "triangle", 0.43, 0.12],
   pad: [530, 790, 0.15, "sine", 0, 0.085],
@@ -614,8 +616,21 @@ class AudioManager {
         voice.motor.frequency.setTargetAtTime(this.theme.engine * (1 + 2.6 * rev + acceleration * 0.2), t, 0.08);
         voice.motorFilter.frequency.setTargetAtTime(180 + rev * 640 + Math.max(0, acceleration) * 310, t, 0.09);
         voice.gain.gain.setTargetAtTime(0.018 + rev * 0.040 + Math.max(0, acceleration) * 0.014, t, 0.08);
-        voice.airFilter.frequency.setTargetAtTime(car.boosting ? this.theme.boost : car.audioBrake ? 1780 : 930, t, 0.065);
-        voice.air.gain.setTargetAtTime((car.boosting ? 0.092 : 0) + skid * 0.055 + (car.audioBrake ? rev * 0.06 : 0), t, 0.07);
+        const boostLevel = car.boostRamp ?? (car.boosting ? 1 : 0);
+        voice.airFilter.frequency.setTargetAtTime(
+          boostLevel > 0.05
+            ? 930 + (this.theme.boost - 930) * boostLevel * (0.65 + 0.35 * rev)
+            : car.audioBrake
+              ? 1780
+              : 930,
+          t,
+          0.06,
+        );
+        voice.air.gain.setTargetAtTime(
+          boostLevel * (0.068 + 0.042 * rev) + skid * 0.055 + (car.audioBrake ? rev * 0.06 : 0),
+          t,
+          0.065,
+        );
         if (voice.output.pan) voice.output.pan.setTargetAtTime(this.prefs.spatial ? panForX(car.x) : 0, t, 0.075);
         voice.speed = speed;
       }
@@ -1105,7 +1120,62 @@ function startBrowserGame() {
   const playerId = (s, format) => (format === "1v1" && s === "orange" ? "P2" : PLAYER_ID[s]);
   const isLocalMode = (m) => m === "local" || m === "local2v2";
   const VALID_MODES = ["bot", "local", "bot2v2", "local2v2"];
-  const VALID_DIFFICULTIES = ["rookie", "pro", "elite"];
+  const VALID_DIFFICULTIES = ["easy", "normal", "hard", "expert", "rookie", "pro", "elite"];
+  const DIFF_ALIAS = { rookie: "easy", pro: "normal", elite: "expert" };
+  function normalizeDifficulty(v) {
+    const mapped = DIFF_ALIAS[v] || v;
+    return ["easy", "normal", "hard", "expert"].includes(mapped) ? mapped : "normal";
+  }
+  const AI_DIFFICULTY = {
+    easy: {
+      aiRate: 12,
+      predHorizon: 0.28,
+      aimJitter: 24,
+      boostMin: 38,
+      useDash: false,
+      shotAlign: 0.56,
+      saveSense: 0.72,
+      wallRebound: false,
+      skillScale: 0.88,
+    },
+    normal: {
+      aiRate: 20,
+      predHorizon: 0.58,
+      aimJitter: 10,
+      boostMin: 22,
+      useDash: false,
+      shotAlign: 0.46,
+      saveSense: 0.9,
+      wallRebound: true,
+      skillScale: 0.95,
+    },
+    hard: {
+      aiRate: 28,
+      predHorizon: 0.88,
+      aimJitter: 4,
+      boostMin: 12,
+      useDash: true,
+      shotAlign: 0.38,
+      saveSense: 1,
+      wallRebound: true,
+      skillScale: 1,
+    },
+    expert: {
+      aiRate: 36,
+      predHorizon: 1.15,
+      aimJitter: 0,
+      boostMin: 6,
+      useDash: true,
+      shotAlign: 0.32,
+      saveSense: 1,
+      wallRebound: true,
+      skillScale: 1,
+    },
+  };
+  let showAiTags = false;
+  try {
+    showAiTags = localStorage.getItem("turbo-arena-ai-tags") === "1";
+  } catch {}
   const VALID_GFX = ["low", "medium", "high"];
   function cleanName(raw) {
     if (typeof raw !== "string") return "";
@@ -1955,10 +2025,11 @@ function startBrowserGame() {
       setText("remoteBoost", energy === null ? "––%" : energy + "%");
       $("remoteBar").style.transform = "scaleX(" + (energy ?? 0) / 100 + ")";
     }
-    // The engine needs more than one unit. Keep capture for a held button.
-    const disabled = Number.isFinite(value) && value <= 1;
+    const disabled = Number.isFinite(value) && value < BOOST_CONFIG.minActivateEnergy;
     if (padControls.boost.getAttribute("aria-disabled") !== String(disabled))
       padControls.boost.setAttribute("aria-disabled", String(disabled));
+    const isBoosting = !!(active && remoteState.boosting?.[slot]);
+    padControls.boost.classList.toggle("boosting", isBoosting);
     const charge = active ? remoteState.dashCharge?.[slot] ?? 100 : 100;
     if (charge !== lastCharge) {
       lastCharge = charge;
@@ -2923,7 +2994,7 @@ function startBrowserGame() {
   let phase = "ready",
     priorPhase = "playing",
     matchMode = "bot",
-    difficulty = "pro",
+    difficulty = "normal",
     time = 90,
     blue = 0,
     orange = 0,
@@ -2957,6 +3028,22 @@ function startBrowserGame() {
     if (matchMode === "bot2v2") return s !== "blue";
     return false;
   };
+  const BOOST_CONFIG = {
+    maxEnergy: 100,
+    consumePerSec: 34,
+    rechargePerSec: 9.5,
+    rechargeDelay: 0.28,
+    minActivateEnergy: 2,
+    lowWarningEnergy: 20,
+    reserveEnergy: 12,
+    accel: 640,
+    rampRate: 9.5,
+    maxSpeed: 505,
+    airMultiplier: 0.85,
+    padRefill: 38,
+    padCooldown: 4,
+    exhaustFadeRate: 5.5,
+  };
   const makeCar = (s) => {
     const team = slotTeam(s);
     const two = is2v2Mode(matchMode);
@@ -2984,7 +3071,23 @@ function startBrowserGame() {
       vx: 0,
       vy: 0,
       a: team === "blue" ? 0 : Math.PI,
-      boost: 100,
+      boost: BOOST_CONFIG.maxEnergy,
+      boostRamp: 0,
+      boostFade: 0,
+      boostDelay: 0,
+      boostBurst: 0,
+      boostRecharging: false,
+      airborne: false,
+      audioLowWarned: false,
+      audioDepleted: false,
+      sparkAcc: 0,
+      aiState: "ATTACK",
+      aiAimSeed: (Math.random() - 0.5) * 2,
+      stuckTimer: 0,
+      recoverTimer: 0,
+      recoverTurn: 1,
+      prevX: x,
+      prevY: y,
       cool: 0,
       dashHeld: false,
       boosting: false,
@@ -3154,8 +3257,60 @@ function startBrowserGame() {
         blue2Boost: carBySlot("blue2")?.boost ?? 100,
         orangeBoost: carBySlot("orange")?.boost ?? 100,
         orange2Boost: carBySlot("orange2")?.boost ?? 100,
+        boosting: {
+          blue: !!carBySlot("blue")?.boosting,
+          blue2: !!carBySlot("blue2")?.boosting,
+          orange: !!carBySlot("orange")?.boosting,
+          orange2: !!carBySlot("orange2")?.boosting,
+        },
       },
     });
+  }
+  function updateBoostMeter(boxId, barId, valId, tagId, etaId, carsList) {
+    let total = 0,
+      anyBoost = false,
+      anyRecharge = false;
+    for (let i = 0; i < carsList.length; i++) {
+      const c = carsList[i];
+      total += c ? c.boost : 100;
+      if (c?.boosting) anyBoost = true;
+      if (c?.boostRecharging) anyRecharge = true;
+    }
+    const avg = carsList.length ? total / carsList.length : 100;
+    const isLow = avg <= BOOST_CONFIG.lowWarningEnergy;
+    const box = getHudEl(boxId);
+    if (box) {
+      box.classList.toggle("is-boosting", anyBoost);
+      box.classList.toggle("is-recharging", !anyBoost && anyRecharge);
+      box.classList.toggle("is-low", isLow);
+    }
+    const bar = getHudEl(barId);
+    const scaleKey = barId + ":sx";
+    const scaleVal = (clamp(avg, 0, 100) / 100).toFixed(3);
+    if (bar && _lastHud[scaleKey] !== scaleVal) {
+      _lastHud[scaleKey] = scaleVal;
+      bar.style.transform = "scaleX(" + scaleVal + ")";
+    }
+    if (carsList.length === 2) {
+      const a = Math.round(carsList[0]?.boost ?? 100);
+      const b = Math.round(carsList[1]?.boost ?? 100);
+      setText(valId, a + "% · " + b + "%");
+    } else {
+      setText(valId, Math.round(avg) + "%");
+    }
+    const tag = getHudEl(tagId);
+    if (tag) {
+      const txt = anyBoost ? "ACTIVE" : isLow ? "LOW" : anyRecharge ? "CHARGE" : "";
+      if (tag.hidden === !!txt) tag.hidden = !txt;
+      if (txt) setText(tagId, txt);
+    }
+    const missing = BOOST_CONFIG.maxEnergy - avg;
+    setText(
+      etaId,
+      !anyBoost && anyRecharge && missing > 1
+        ? "~" + (missing / BOOST_CONFIG.rechargePerSec).toFixed(1) + "s"
+        : "",
+    );
   }
   function hud() {
     setText("blueScore", String(blue));
@@ -3170,21 +3325,22 @@ function startBrowserGame() {
         : phase.toUpperCase(),
     );
     const two = is2v2Mode(matchMode);
-    const b1 = carBySlot("blue")?.boost ?? 100;
-    const b2 = carBySlot("blue2")?.boost ?? 100;
-    const o1 = carBySlot("orange")?.boost ?? 100;
-    const o2 = carBySlot("orange2")?.boost ?? 100;
-    if (two) {
-      setText("blueBoost", Math.round(b1) + "% · " + Math.round(b2) + "%");
-      setWidth("blueBar", Math.round((b1 + b2) / 2) + "%");
-      setText("orangeBoost", Math.round(o1) + "% · " + Math.round(o2) + "%");
-      setWidth("orangeBar", Math.round((o1 + o2) / 2) + "%");
-    } else {
-      setText("blueBoost", Math.round(b1) + "%");
-      setWidth("blueBar", Math.round(b1) + "%");
-      setText("orangeBoost", Math.round(o1) + "%");
-      setWidth("orangeBar", Math.round(o1) + "%");
-    }
+    updateBoostMeter(
+      "blueBoostBox",
+      "blueBar",
+      "blueBoost",
+      "blueBoostTag",
+      "blueBoostEta",
+      two ? [carBySlot("blue"), carBySlot("blue2")] : [carBySlot("blue")],
+    );
+    updateBoostMeter(
+      "orangeBoostBox",
+      "orangeBar",
+      "orangeBoost",
+      "orangeBoostTag",
+      "orangeBoostEta",
+      two ? [carBySlot("orange"), carBySlot("orange2")] : [carBySlot("orange")],
+    );
   }
   function updatePerfHud(now) {
     if (!perf.showHud || isPad || now - perf.lastHudAt < 250) return;
@@ -3304,6 +3460,9 @@ function startBrowserGame() {
         a: c.a,
         boost: c.boost,
         boosting: c.boosting,
+        boostRamp: c.boostRamp || 0,
+        boostFade: c.boostFade || 0,
+        boostBurst: c.boostBurst || 0,
         cool: c.cool,
         color: colors[c.slot],
         id: playerId(c.slot, format),
@@ -3476,7 +3635,7 @@ function startBrowserGame() {
     }
     if (!["ready", "over"].includes(phase)) return;
     matchMode = $("mode").value;
-    difficulty = $("difficulty").value;
+    difficulty = normalizeDifficulty($("difficulty").value);
     time = syncDurationSelect($("duration"), matchMode);
     const isRematch = phase === "over";
     hideResults();
@@ -3703,30 +3862,145 @@ function startBrowserGame() {
     }
     return true;
   }
-  const _botPred = { x: 0, y: 0, vx: 0, vy: 0 };
+  // Zero-allocation ball trajectory predictor (exact game drag, wall & curved-corner bounce).
+  const PRED_STEPS = 24;
+  const PRED_DT = 0.05;
+  const _predX = new Float64Array(PRED_STEPS);
+  const _predY = new Float64Array(PRED_STEPS);
+  const _predTmp = { x: 0, y: 0, vx: 0, vy: 0 };
+  const _ballPredInfo = {
+    frameId: -1,
+    count: 0,
+    threatTeam: null,
+    threatTime: Infinity,
+    threatY: 270,
+    rebounded: false,
+  };
+  let aiTickId = 0;
+  function predictBallTrajectory(horizon) {
+    if (_ballPredInfo.frameId === aiTickId) return _ballPredInfo;
+    _ballPredInfo.frameId = aiTickId;
+    const steps = Math.min(PRED_STEPS, Math.max(2, Math.ceil(horizon / PRED_DT)));
+    const drag = Math.exp(-0.4 * PRED_DT);
+    _predTmp.x = ball.x;
+    _predTmp.y = ball.y;
+    _predTmp.vx = ball.vx;
+    _predTmp.vy = ball.vy;
+    let threatTeam = null;
+    let threatTime = Infinity;
+    let threatY = CY;
+    let rebounded = false;
+    for (let i = 0; i < steps; i++) {
+      _predTmp.x += _predTmp.vx * PRED_DT;
+      _predTmp.y += _predTmp.vy * PRED_DT;
+      _predTmp.vx *= drag;
+      _predTmp.vy *= drag;
+      const inMouth = _predTmp.y > G1 + BR && _predTmp.y < G2 - BR;
+      if (inMouth) {
+        if (_predTmp.x < L - BR && threatTeam === null) {
+          threatTeam = "blue";
+          threatTime = (i + 1) * PRED_DT;
+          threatY = _predTmp.y;
+        } else if (_predTmp.x > R + BR && threatTeam === null) {
+          threatTeam = "orange";
+          threatTime = (i + 1) * PRED_DT;
+          threatY = _predTmp.y;
+        }
+      }
+      if (clampToCorner(_predTmp, BR, 0.92, true)) {
+        rebounded = true;
+      } else {
+        if (_predTmp.y < T + BR || _predTmp.y > B - BR) {
+          _predTmp.y = clamp(_predTmp.y, T + BR, B - BR);
+          _predTmp.vy *= -0.86;
+          rebounded = true;
+        }
+        if (_predTmp.x < L + BR && !inMouth) {
+          _predTmp.x = L + BR;
+          _predTmp.vx = Math.abs(_predTmp.vx) * 0.86;
+          rebounded = true;
+        } else if (_predTmp.x > R - BR && !inMouth) {
+          _predTmp.x = R - BR;
+          _predTmp.vx = -Math.abs(_predTmp.vx) * 0.86;
+          rebounded = true;
+        }
+      }
+      _predX[i] = _predTmp.x;
+      _predY[i] = _predTmp.y;
+    }
+    _ballPredInfo.count = steps;
+    _ballPredInfo.threatTeam = threatTeam;
+    _ballPredInfo.threatTime = threatTime;
+    _ballPredInfo.threatY = threatY;
+    _ballPredInfo.rebounded = rebounded;
+    return _ballPredInfo;
+  }
+
   const _botTarget = { x: 0, y: 0, vx: 0, vy: 0 };
   const _goalSamples = [0, 0, 0, 0, 0];
   function botInput(c) {
     const s = c.botInput || (c.botInput = blank());
     s.up = s.down = s.left = s.right = s.boost = s.dash = false;
-    const dir = c.team === "blue" ? 1 : -1,
-      ownGoalX = c.team === "blue" ? L : R,
-      enemyGoalX = c.team === "blue" ? R : L,
-      dx = ball.x - c.x,
-      dy = ball.y - c.y,
-      dist = Math.hypot(dx, dy);
+    const cfg = AI_DIFFICULTY[normalizeDifficulty(difficulty)];
+    const dir = c.team === "blue" ? 1 : -1;
+    const ownGoalX = c.team === "blue" ? L : R;
+    const enemyGoalX = c.team === "blue" ? R : L;
+    const dx = ball.x - c.x;
+    const dy = ball.y - c.y;
+    const dist = Math.hypot(dx, dy);
 
-    // Light ball prediction so the bot intercepts moving shots instead of trailing behind.
-    const predT = clamp(dist / 430, 0, 0.36);
-    _botPred.x = clamp(ball.x + ball.vx * predT, L + BR, R - BR);
-    _botPred.y = clamp(ball.y + ball.vy * predT, T + BR, B - BR);
-    _botPred.vx = 0;
-    _botPred.vy = 0;
-    clampToCorner(_botPred, BR, 0);
-    const bx = _botPred.x,
-      by = _botPred.y;
+    // Match-state awareness (score & clock pressure).
+    const ownScore = c.team === "blue" ? blue : orange;
+    const enemyScore = c.team === "blue" ? orange : blue;
+    const scoreDiff = ownScore - enemyScore;
+    const lateLosing = scoreDiff < 0 && time <= 25;
+    const lateWinning = scoreDiff > 0 && time <= 25;
 
-    // 2v2 role split: closest teammate attacks, farther teammate guards behind the play.
+    // Stuck detection & natural wall-recovery (uses normal car controls, zero teleporting).
+    const moved = Math.hypot(c.x - (c.prevX ?? c.x), c.y - (c.prevY ?? c.y));
+    c.prevX = c.x;
+    c.prevY = c.y;
+    const stepDt = 1 / cfg.aiRate;
+    if (c.recoverTimer > 0) {
+      c.recoverTimer = Math.max(0, c.recoverTimer - stepDt);
+      c.aiState = "RECOVER";
+      s.down = true;
+      s.left = c.recoverTurn < 0;
+      s.right = c.recoverTurn > 0;
+      return s;
+    }
+    const nearWall = c.x < L + 34 || c.x > R - 34 || c.y < T + 34 || c.y > B - 34;
+    if (nearWall && moved < 3.2 && dist > 38) {
+      c.stuckTimer = (c.stuckTimer || 0) + stepDt;
+      if (c.stuckTimer >= 0.45) {
+        c.stuckTimer = 0;
+        c.recoverTimer = 0.42;
+        c.recoverTurn = angleDiff(Math.atan2(CY - c.y, CX - c.x), c.a) >= 0 ? -1 : 1;
+        c.aiState = "RECOVER";
+        s.down = true;
+        s.left = c.recoverTurn < 0;
+        s.right = c.recoverTurn > 0;
+        return s;
+      }
+    } else {
+      c.stuckTimer = Math.max(0, (c.stuckTimer || 0) - stepDt * 2);
+    }
+
+    // Real-time ball trajectory prediction with wall & curved-corner rebounds.
+    const traj = predictBallTrajectory(cfg.predHorizon);
+    const estStep = clamp(
+      Math.floor(Math.min(dist / 420, cfg.predHorizon) / PRED_DT) - 1,
+      0,
+      Math.max(0, traj.count - 1),
+    );
+    const bx = cfg.wallRebound
+      ? _predX[estStep]
+      : clamp(ball.x + ball.vx * Math.min(dist / 430, cfg.predHorizon), L + BR, R - BR);
+    const by = cfg.wallRebound
+      ? _predY[estStep]
+      : clamp(ball.y + ball.vy * Math.min(dist / 430, cfg.predHorizon), T + BR, B - BR);
+
+    // 2v2 dynamic role coordination (ETA-to-ball-behind prevents double-committing).
     let mate = null;
     for (let i = 0; i < cars.length; i++) {
       const o = cars[i];
@@ -3735,13 +4009,24 @@ function startBrowserGame() {
         break;
       }
     }
-    const mateDist = mate ? Math.hypot(bx - mate.x, by - mate.y) : Infinity;
-    const isSupport =
-      !!mate &&
-      dist > mateDist + 45 &&
-      (c.team === "blue" ? bx > CX - 60 : bx < CX + 60);
+    let isSupport = false;
+    let isDefender = false;
+    if (mate) {
+      const myWrong = (c.x - bx) * dir > 8;
+      const mateWrong = (mate.x - bx) * dir > 8;
+      const myEta = Math.hypot(bx - c.x, by - c.y) + (myWrong ? 115 : 0);
+      const mateEta = Math.hypot(bx - mate.x, by - mate.y) + (mateWrong ? 115 : 0);
+      const mateThreatened = traj.threatTeam === c.team && Math.abs(mate.x - ownGoalX) < Math.abs(c.x - ownGoalX);
+      if (mateThreatened || (myEta > mateEta + 48 && !lateLosing)) {
+        isSupport = true;
+        isDefender =
+          lateWinning ||
+          traj.threatTeam === c.team ||
+          (c.team === "blue" ? bx < CX - 40 : bx > CX + 40);
+      }
+    }
 
-    // Pick the clearest open target in the enemy goal mouth (dodge any defender/AFK goalie).
+    // Pick clearest open lane in opponent's goal mouth (dodge defenders/AFK goalie).
     _goalSamples[0] = G1 + 26;
     _goalSamples[1] = G1 + 48;
     _goalSamples[2] = CY;
@@ -3751,50 +4036,55 @@ function startBrowserGame() {
     let bestClear = -1;
     for (let si = 0; si < 5; si++) {
       const cy = _goalSamples[si];
-      const lx = enemyGoalX - bx,
-        ly = cy - by,
-        lenSq = lx * lx + ly * ly || 1;
+      const lx = enemyGoalX - bx;
+      const ly = cy - by;
+      const lenSq = lx * lx + ly * ly || 1;
       let minClear = 999;
       for (let ei = 0; ei < cars.length; ei++) {
         const e = cars[ei];
         if (e.team === c.team) continue;
         const t = clamp(((e.x - bx) * lx + (e.y - by) * ly) / lenSq, 0, 1);
         if (t > 0.05 && t < 0.98) {
-          const px = bx + lx * t,
-            py = by + ly * t;
+          const px = bx + lx * t;
+          const py = by + ly * t;
           const clr = Math.hypot(e.x - px, e.y - py);
           if (clr < minClear) minClear = clr;
         }
       }
-      // Prefer open corners while breaking ties slightly toward the center.
       const score = minClear - Math.abs(cy - CY) * 0.08;
       if (score > bestClear) {
         bestClear = score;
         aimY = cy;
       }
     }
+    // Slight difficulty-scaled aim imperfection (slowly drifts, zero cheating).
+    if (cfg.aimJitter > 0) {
+      aimY = clamp(aimY + Math.sin(time * 1.4 + c.aiAimSeed * 3) * cfg.aimJitter, G1 + 20, G2 - 20);
+    }
 
-    // Check whether the ball is rolling toward our own goal and we're behind the play.
+    // Goal-threat detection: sprint back to intercept/clear incoming shots.
     const ballHeadingHome = ball.vx * dir < -100;
+    const directThreat = traj.threatTeam === c.team && traj.threatTime <= 1.2 * cfg.saveSense;
     const ownGoalSave =
       !isSupport &&
-      ballHeadingHome &&
-      (c.x - ball.x) * dir > -25 &&
-      Math.abs(ball.x - ownGoalX) > 30;
+      (directThreat ||
+        (ballHeadingHome &&
+          (c.x - ball.x) * dir > -25 &&
+          Math.abs(ball.x - ownGoalX) > 30));
 
-    // Unit vector from predicted ball toward the chosen open goal target.
-    let sdx = enemyGoalX - bx,
-      sdy = aimY - by;
+    // Unit vector from predicted ball toward open goal target.
+    let sdx = enemyGoalX - bx;
+    let sdy = aimY - by;
     const sLen = Math.hypot(sdx, sdy) || 1;
     sdx /= sLen;
     sdy /= sLen;
 
-    // Check side using BOTH actual and predicted ball so we NEVER push it toward our own goal.
-    const cdx = bx - c.x,
-      cdy = by - c.y,
-      cDist = Math.hypot(cdx, cdy) || 1;
-    const ux = cdx / cDist,
-      uy = cdy / cDist;
+    // Strict wrong-side check (both actual and predicted ball) prevents own-goals.
+    const cdx = bx - c.x;
+    const cdy = by - c.y;
+    const cDist = Math.hypot(cdx, cdy) || 1;
+    const ux = cdx / cDist;
+    const uy = cdy / cDist;
     const rawSideDot =
       ((ball.x - c.x) / (dist || 1)) * sdx +
       ((ball.y - c.y) / (dist || 1)) * sdy;
@@ -3802,9 +4092,8 @@ function startBrowserGame() {
     const wrongSide =
       (c.x - ball.x) * dir > 4 || (c.x - bx) * dir > 4 || sideDot < 0.25;
 
-    // Lateral perpendicular axis for swinging cleanly around the ball.
-    const perpX = -sdy,
-      perpY = sdx;
+    const perpX = -sdy;
+    const perpY = sdx;
     const cross = (ball.x - c.x) * perpX + (ball.y - c.y) * perpY;
 
     let tx,
@@ -3814,21 +4103,30 @@ function startBrowserGame() {
       saving = false;
 
     if (isSupport) {
-      // Sweeper stays safely on the own-goal side and guards the goal lane.
-      tx = clamp(ownGoalX + (bx - ownGoalX) * 0.34, L + 55, R - 55);
-      ty = clamp(CY + (by - CY) * 0.55, G1 - 24, G2 + 24);
+      if (isDefender) {
+        c.aiState = "DEFEND";
+        tx = clamp(ownGoalX + dir * (lateWinning ? 78 : 115), L + 55, R - 55);
+        ty = clamp(CY + (by - CY) * 0.45, G1 + 8, G2 - 8);
+      } else {
+        c.aiState = "SUPPORT";
+        // Midfield rebound slot trailing the attacker — never crowds the ball.
+        tx = clamp(bx - dir * (lateLosing ? 155 : 210), L + 65, R - 65);
+        ty = clamp(CY + (by - CY) * 0.35 + (by < CY ? 62 : -62), T + 65, B - 65);
+      }
     } else if (ownGoalSave) {
-      // Sprint back to the own goal line on a parallel lane to overtake and save!
       saving = true;
+      c.aiState = "DEFEND";
       const tToGoal = Math.abs((ownGoalX - ball.x) / (ball.vx || -dir));
       const interceptY = clamp(
-        ball.y + ball.vy * Math.min(tToGoal, 1.2),
+        traj.threatTeam === c.team
+          ? traj.threatY
+          : ball.y + ball.vy * Math.min(tToGoal, 1.2),
         G1 + 12,
         G2 - 12,
       );
       tx = ownGoalX + dir * 32;
       ty = interceptY;
-      // Avoid clipping the back of the ball while sprinting home.
+      // Overtake cleanly on a parallel lane instead of bumping ball homeward.
       if (Math.abs(c.y - ball.y) < 44 && dist < 130) {
         ty = ball.y + (ball.y < CY ? 62 : -62);
         avoidBall = dist < 62;
@@ -3836,36 +4134,28 @@ function startBrowserGame() {
       tx = clamp(tx, L + 24, R - 24);
       ty = clamp(ty, T + 26, B - 26);
     } else if (wrongSide) {
-      // Strictly avoid pushing the ball back toward our own net!
-      // Pick top or bottom bypass lane with more room from the walls.
+      c.aiState = "RECOVER";
       const topRoom = ball.y - (T + 38);
       const botRoom = B - 38 - ball.y;
       let sideSign = cross >= 0 ? -1 : 1;
       if (topRoom < 90 && botRoom > topRoom) sideSign = 1;
       else if (botRoom < 90 && topRoom > botRoom) sideSign = -1;
-      // Target a bypass point tightly behind the ball on the own-goal side.
-      const backX = bx - dir * 74;
-      const bypassOffset = dist < 85 ? 72 : 54;
-      const bypassY = by + sideSign * bypassOffset;
-      tx = clamp(backX, L + 34, R - 34);
-      ty = clamp(bypassY, T + 34, B - 34);
-      // If very close on the wrong side, back out so we never poke the ball homeward.
+      tx = clamp(bx - dir * 74, L + 34, R - 34);
+      ty = clamp(by + sideSign * (dist < 85 ? 72 : 54), T + 34, B - 34);
       if (dist < 62) avoidBall = true;
     } else {
-      // Properly behind the ball facing enemy goal!
       const shotAngle = Math.atan2(sdy, sdx);
       const headingErr = Math.abs(angleDiff(shotAngle, c.a));
-      const toBallX = ball.x - c.x,
-        toBallY = ball.y - c.y;
-      const crossBall = Math.abs(toBallX * sdy - toBallY * sdx);
-      const linedUp = sideDot > 0.78 && headingErr < 0.45 && crossBall < 16;
-      if (linedUp && dist < 190) {
+      const crossBall = Math.abs((ball.x - c.x) * sdy - (ball.y - c.y) * sdx);
+      const alignThreshold = lateLosing ? cfg.shotAlign + 0.08 : cfg.shotAlign;
+      const linedUp = sideDot > 0.78 && headingErr < alignThreshold && crossBall < 18;
+      if (linedUp && dist < 195) {
         shouldStrike = true;
-        // Strike straight through the exact contact point along the shot ray.
+        c.aiState = "SHOOT";
         tx = ball.x + sdx * 22;
         ty = ball.y + sdy * 22;
       } else {
-        // Line up onto the exact shot-line contact spot behind the ball (bends around AFK goalie!).
+        c.aiState = cfg.wallRebound && traj.rebounded && dist < 240 ? "INTERCEPT" : "ATTACK";
         const backDist = clamp(cDist * 0.36, CR + BR - 3, 76);
         tx = bx - sdx * backDist;
         ty = by - sdy * backDist;
@@ -3874,8 +4164,19 @@ function startBrowserGame() {
       ty = clamp(ty, T + 24, B - 24);
     }
 
-    // If ball is sitting tight in front of a side wall / corner and we're behind it,
-    // push it diagonally toward the enemy goal instead of straight into the wall.
+    // Teammate separation: steer gently around close teammates to avoid clumping/collisions.
+    if (mate) {
+      const mdx = c.x - mate.x;
+      const mdy = c.y - mate.y;
+      const mDist = Math.hypot(mdx, mdy);
+      if (mDist > 0.1 && mDist < 68) {
+        const push = (68 - mDist) * 0.85;
+        tx += (mdx / mDist) * push;
+        ty += (mdy / mDist) * push;
+      }
+    }
+
+    // Side-wall push bias: drive ball diagonally out toward goal instead of pinning on wall.
     if (!isSupport && !wrongSide && (ball.y < T + 52 || ball.y > B - 52)) {
       ty = clamp(
         shouldStrike ? ball.y + (ball.y < CY ? 6 : -6) : ty,
@@ -3884,8 +4185,8 @@ function startBrowserGame() {
       );
     }
 
-    _botTarget.x = tx;
-    _botTarget.y = ty;
+    _botTarget.x = clamp(tx, L + 24, R - 24);
+    _botTarget.y = clamp(ty, T + 24, B - 24);
     _botTarget.vx = 0;
     _botTarget.vy = 0;
     clampToCorner(_botTarget, 28, 0);
@@ -3899,13 +4200,11 @@ function startBrowserGame() {
     s.left = err < -0.06;
     s.right = err > 0.06;
 
-    // Never drive forward directly into the ball while on the wrong side!
     const rammingOwnGoal =
       avoidBall && toBallErr < 0.85 && (ball.x - c.x) * dir < 15;
     if (rammingOwnGoal) {
       s.down = true;
       s.up = false;
-      // Steer nose away from the ball while reversing out.
       const awayErr = angleDiff(Math.atan2(-dy, -dx), c.a);
       s.left = awayErr > 0;
       s.right = awayErr < 0;
@@ -3925,11 +4224,21 @@ function startBrowserGame() {
       s.down = !s.up && Math.abs(err) > 2.45;
     }
 
-    // Only boost when clearly lined up, safely retreating wide, or sprinting back to save.
+    // Avoid boosting straight into a wall ahead.
+    const fx = Math.cos(c.a);
+    const fy = Math.sin(c.a);
+    const wallAhead =
+      (fx > 0.35 && c.x > R - 62) ||
+      (fx < -0.35 && c.x < L + 62) ||
+      (fy > 0.35 && c.y > B - 62) ||
+      (fy < -0.35 && c.y < T + 62);
+
+    const minBoost = lateLosing ? Math.max(4, cfg.boostMin - 10) : cfg.boostMin;
     const safeToBoost =
       !isSupport &&
       !rammingOwnGoal &&
       !avoidBall &&
+      !wallAhead &&
       Math.abs(err) < 0.25 &&
       (saving ||
         shouldStrike ||
@@ -3937,16 +4246,16 @@ function startBrowserGame() {
         (wrongSide && dist > 135));
     s.boost =
       safeToBoost &&
-      c.boost > (shouldStrike || saving ? 4 : 18) &&
-      (difficulty !== "rookie" || shouldStrike);
+      c.boost > (shouldStrike || saving ? 4 : minBoost) &&
+      (cfg !== AI_DIFFICULTY.easy || shouldStrike);
     s.dash =
+      cfg.useDash &&
       !isSupport &&
       !rammingOwnGoal &&
       shouldStrike &&
       bestClear > CR + BR + 6 &&
       Math.abs(err) < 0.2 &&
-      dist < 105 &&
-      (difficulty === "elite" || (difficulty === "pro" && dist < 72));
+      dist < (lateLosing ? 120 : 105);
     return s;
   }
   function moveCar(c, input, dt, isBot) {
@@ -3954,7 +4263,7 @@ function startBrowserGame() {
     const yBefore = c.y;
     const boostBefore = c.boost;
     const difficultyScale = isBot
-      ? { rookie: 0.78, pro: 0.9, elite: 1 }[difficulty]
+      ? AI_DIFFICULTY[normalizeDifficulty(difficulty)].skillScale
       : 1;
     c.cool = Math.max(0, c.cool - dt);
     const speed = Math.hypot(c.vx, c.vy);
@@ -3983,24 +4292,86 @@ function startBrowserGame() {
     let forward = c.vx * fx + c.vy * fy;
     // Tighter lateral grip reduces sloppy drift delay on quick direction changes.
     const side = (c.vx * sx + c.vy * sy) * Math.exp(-11 * dt);
-    const boost = input.boost && c.boost > 1;
-    if (!input.boost || c.boost > 4) c.audioDepleted = false;
-    if (boost && !c.boosting && !c.audioDepleted)
+    const wasBoosting = c.boosting;
+    const canBoost = wasBoosting
+      ? c.boost > 0.1
+      : c.boost >= BOOST_CONFIG.minActivateEnergy;
+    const boost = input.boost && canBoost;
+    if (!input.boost || c.boost > 6) c.audioDepleted = false;
+    if (c.boost > BOOST_CONFIG.lowWarningEnergy + 8) c.audioLowWarned = false;
+    if (boost && !wasBoosting && !c.audioDepleted) {
       audioManager.play("boost", pitchPan(c.x), isBot ? 0.65 : 0.9);
-    c.boosting = boost;
-    c.boost = clamp(c.boost + (boost ? -34 : 8) * dt, 0, 100);
-    if (boost && c.boost <= 1 && !c.audioDepleted) {
-      c.audioDepleted = true;
-      audioManager.play("empty", pitchPan(c.x), 0.72);
+      c.boostBurst = 1;
+      if (arenas.quality(graphics) !== "low" && !motionQuery.matches) {
+        burst(
+          c.x - fx * 20,
+          c.y - fy * 20,
+          carColorsByFormat[carFormat(matchMode)][c.slot],
+          6,
+          135,
+          arenas.theme.id,
+        );
+      }
+    } else if (!boost && wasBoosting && c.boost > 1) {
+      audioManager.play("boostRelease", pitchPan(c.x), isBot ? 0.5 : 0.72);
     }
+    c.boosting = boost;
+    if (boost) {
+      c.boostDelay = BOOST_CONFIG.rechargeDelay;
+      c.boostRecharging = false;
+      const drainScale = c.boost <= BOOST_CONFIG.reserveEnergy ? 0.82 : 1;
+      c.boost = clamp(
+        c.boost - BOOST_CONFIG.consumePerSec * drainScale * dt,
+        0,
+        BOOST_CONFIG.maxEnergy,
+      );
+      if (
+        c.boost <= BOOST_CONFIG.lowWarningEnergy &&
+        c.boost > 2 &&
+        !c.audioLowWarned &&
+        !isBot
+      ) {
+        c.audioLowWarned = true;
+        audioManager.play("boostLow", pitchPan(c.x), 0.75);
+      }
+      if (c.boost <= 0.1 && !c.audioDepleted) {
+        c.audioDepleted = true;
+        c.boosting = false;
+        audioManager.play("empty", pitchPan(c.x), 0.72);
+      }
+    } else {
+      if (c.boostDelay > 0) c.boostDelay = Math.max(0, c.boostDelay - dt);
+      const canRecharge =
+        c.boostDelay <= 0 && c.boost < BOOST_CONFIG.maxEnergy;
+      c.boostRecharging = canRecharge;
+      if (canRecharge) {
+        c.boost = clamp(
+          c.boost + BOOST_CONFIG.rechargePerSec * dt,
+          0,
+          BOOST_CONFIG.maxEnergy,
+        );
+      }
+    }
+    // Smooth thrust ramp & flame/burst fade (eliminates jerky on/off snaps).
+    c.boostRamp = boost
+      ? Math.min(1, c.boostRamp + BOOST_CONFIG.rampRate * dt)
+      : Math.max(0, c.boostRamp - BOOST_CONFIG.rampRate * 1.35 * dt);
+    c.boostFade = boost
+      ? Math.min(1, c.boostFade + 14 * dt)
+      : Math.max(0, c.boostFade - BOOST_CONFIG.exhaustFadeRate * dt);
+    c.boostBurst = Math.max(0, c.boostBurst - 3.6 * dt);
     // Snappier acceleration + 1.75x counter-braking when reversing direction.
     const braking = throttle * forward < -5;
     c.audioBrake = braking;
     const accel = (braking ? 980 : 560) * difficultyScale;
-    forward +=
-      (throttle * accel + (boost ? 610 * difficultyScale : 0)) * dt;
+    const airScale = c.airborne ? BOOST_CONFIG.airMultiplier : 1;
+    const boostThrust =
+      BOOST_CONFIG.accel * c.boostRamp * airScale * difficultyScale;
+    forward += (throttle * accel + boostThrust) * dt;
     forward *= Math.exp(-(throttle || boost ? 0.62 : 2.1) * dt);
-    let maxSpeed = (boost ? 495 : driveLimit) * difficultyScale;
+    const baseMax =
+      driveLimit + (BOOST_CONFIG.maxSpeed - driveLimit) * c.boostRamp;
+    let maxSpeed = baseMax * difficultyScale;
     if (c.cool > 0.95)
       maxSpeed = Math.max(maxSpeed, (620 * difficultyScale * c.cool) / DASH_COOLDOWN);
     forward = clamp(forward, -185 * difficultyScale, maxSpeed);
@@ -4008,7 +4379,8 @@ function startBrowserGame() {
     if ((input.dashTap || (input.dash && !c.dashHeld)) && c.cool <= 0) {
       forward = Math.min(620, Math.max(forward, 165) + 275 * difficultyScale);
       c.cool = DASH_COOLDOWN;
-      burst(c.x, c.y, carColorsByFormat[carFormat(matchMode)][c.slot], 12, 120);
+      c.boostBurst = 0.85;
+      burst(c.x, c.y, carColorsByFormat[carFormat(matchMode)][c.slot], 12, 120, arenas.theme.id);
       audioManager.play("dash", pitchPan(c.x), isBot ? 0.75 : 1);
     }
     c.dashHeld = input.dash;
@@ -4031,19 +4403,55 @@ function startBrowserGame() {
     }
     matchStats.movement(c.slot, boost ? boostBefore - c.boost : 0, c.x - xBefore, c.y - yBefore);
     const maxTrail = GFX_PRESETS[graphics].maxTrail;
-    if ((boost || speed > 340) && maxTrail > 0) {
-      c.trail.push({ x: c.x - fx * 19, y: c.y - fy * 19, life: 0.25 });
+    if ((boost || c.boostFade > 0.15 || speed > 340) && maxTrail > 0) {
+      c.trail.push({
+        x: c.x - fx * 20,
+        y: c.y - fy * 20,
+        vx: -fx * 40,
+        vy: -fy * 40,
+        life: 0.28,
+        maxLife: 0.28,
+        w: 3.5 + c.boostRamp * 3,
+      });
       if (c.trail.length > maxTrail) c.trail.shift();
+    }
+    // Lightweight arena-surface ground sparks/dust while boosting near the ground.
+    if (boost && !c.airborne && !motionQuery.matches && arenas.quality(graphics) !== "low") {
+      c.sparkAcc = (c.sparkAcc || 0) + dt;
+      if (c.sparkAcc >= 0.055 && particles.length < GFX_PRESETS[graphics].maxParticles) {
+        c.sparkAcc = 0;
+        const theme = arenas.theme;
+        const sparkColor =
+          theme.id === "desert"
+            ? "#ffd28a"
+            : theme.id === "space"
+              ? "#c7e7ff"
+              : theme.id === "cyber"
+                ? theme.accent
+                : carColorsByFormat[carFormat(matchMode)][c.slot];
+        particles.push({
+          x: c.x - fx * 21 + (Math.random() - 0.5) * 9,
+          y: c.y - fy * 21 + (Math.random() - 0.5) * 9,
+          vx: -fx * (70 + Math.random() * 80) + (Math.random() - 0.5) * 55,
+          vy: -fy * (70 + Math.random() * 80) + (Math.random() - 0.5) * 55,
+          life: 0.16 + Math.random() * 0.16,
+          color: sparkColor,
+          r: 1.2 + Math.random() * 1.6,
+          shape: theme.id,
+        });
+      }
     }
     for (const p of pads) {
       if (
         p.cd <= 0 &&
-        c.boost < 98 &&
+        c.boost < BOOST_CONFIG.maxEnergy - 1 &&
         Math.hypot(c.x - p.x, c.y - p.y) < 29
       ) {
-        p.cd = 4;
-        c.boost = Math.min(100, c.boost + 35);
-        burst(p.x, p.y, "#49e4ff", 12, 90);
+        p.cd = BOOST_CONFIG.padCooldown;
+        c.boost = Math.min(BOOST_CONFIG.maxEnergy, c.boost + BOOST_CONFIG.padRefill);
+        c.boostDelay = 0;
+        c.audioLowWarned = false;
+        burst(p.x, p.y, "#49e4ff", 12, 90, arenas.theme.id);
         audioManager.play("pad", pitchPan(c.x), isBot ? 0.7 : 0.9);
       }
     }
@@ -4220,16 +4628,18 @@ function startBrowserGame() {
     for (let i = 0; i < pads.length; i++) {
       if (pads[i].cd > 0) pads[i].cd = Math.max(0, pads[i].cd - dt);
     }
+    const aiRate = AI_DIFFICULTY[normalizeDifficulty(difficulty)].aiRate;
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
       const bot = isBotSlot(c.slot);
       let inp;
       if (bot) {
-        // Run bot AI at 30 Hz (4x fewer evaluations than 120 Hz) while physics stays full-rate.
+        // Difficulty-scaled AI update cadence (12..36 Hz) with shared trajectory cache.
         c.botTimer = (c.botTimer || 0) - dt;
         if (c.botTimer <= 0 || !c.botInput) {
+          aiTickId++;
           c.botInput = botInput(c);
-          c.botTimer = 1 / 30;
+          c.botTimer = 1 / aiRate;
         }
         inp = c.botInput;
       } else {
@@ -4481,36 +4891,102 @@ function startBrowserGame() {
       ctx.stroke();
       ctx.fill();
     }
+    if (showAiTags && bot && c.aiState && !replay.active) {
+      const tagColor =
+        c.aiState === "SHOOT"
+          ? "#ffe072"
+          : c.aiState === "DEFEND"
+            ? "#ff7a7a"
+            : c.aiState === "INTERCEPT"
+              ? "#49e4ff"
+              : c.aiState === "RECOVER"
+                ? "#ff9a51"
+                : "#9ad1ff";
+      ctx.font = "800 8px ui-monospace, SFMono-Regular, monospace";
+      rect(-26, 48, 52, 12, 4, "#06101cd9");
+      ctx.fillStyle = tagColor;
+      ctx.fillText(c.aiState, 0, 54);
+    }
     ctx.restore();
   }
 
   function drawCar(c, color, label, currentSlot) {
-    const useGlow = arenas.quality(graphics) === "high";
+    const q = arenas.quality(graphics);
+    const useGlow = q === "high";
+    const reduced = motionQuery.matches;
     const trs = c.trail;
-    for (let i = 0; i < trs.length; i++) {
-      const t = trs[i];
-      ctx.globalAlpha = t.life * 2;
-      circle(t.x, t.y, 5, color);
+    if (trs.length > 0) {
+      if (q === "low" || reduced || trs.length < 2) {
+        for (let i = 0; i < trs.length; i++) {
+          const t = trs[i];
+          const a = t.life / (t.maxLife || 0.25);
+          ctx.globalAlpha = a * 0.55;
+          circle(t.x, t.y, 4.5 * a + 1, color);
+        }
+      } else {
+        // Smooth velocity-streak motion ribbon behind the car.
+        ctx.lineCap = "round";
+        ctx.strokeStyle = color;
+        for (let i = 1; i < trs.length; i++) {
+          const t0 = trs[i - 1];
+          const t1 = trs[i];
+          const a = t1.life / (t1.maxLife || 0.28);
+          ctx.globalAlpha = a * 0.55;
+          ctx.lineWidth = (t1.w || 5) * a + 1.5;
+          ctx.beginPath();
+          ctx.moveTo(t0.x, t0.y);
+          ctx.lineTo(t1.x, t1.y);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
     ctx.save();
     ctx.translate(c.x, c.y);
     ctx.rotate(c.a);
-    if (c.boosting) {
+    const fade = c.boostFade ?? (c.boosting ? 1 : 0);
+    const ramp = c.boostRamp ?? (c.boosting ? 1 : 0);
+    const burstAmt = c.boostBurst ?? 0;
+    // Brief subtle energy aura & shockwave ring on boost activation.
+    if (burstAmt > 0.04 && q !== "low" && !reduced) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = burstAmt * 0.65;
+      ctx.lineWidth = 2.5 * burstAmt + 0.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, CR + 4 + (1 - burstAmt) * 20, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Dynamic multi-tongue exhaust flames with smooth fade-out.
+    if (fade > 0.04) {
+      const spd = Math.hypot(c.vx || 0, c.vy || 0);
+      const lenBoost = 18 + 26 * ramp + Math.min(14, spd / 36);
+      const flick = reduced ? 0 : Math.random() * 10 * fade;
+      const halfW = (6.5 + 3.5 * ramp) * fade;
+      ctx.save();
+      ctx.globalAlpha = fade * 0.32;
       ctx.fillStyle = color;
-      ctx.globalAlpha = 0.85;
       ctx.beginPath();
-      ctx.moveTo(-19, -8);
-      ctx.lineTo(-47 - Math.random() * 11, 0);
-      ctx.lineTo(-19, 8);
+      ctx.ellipse(-20 - lenBoost * 0.35, 0, lenBoost * 0.55, halfW * 1.4, 0, 0, TAU);
       ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = "#fff";
+      ctx.globalAlpha = fade * 0.88;
       ctx.beginPath();
-      ctx.moveTo(-19, -4);
-      ctx.lineTo(-33 - Math.random() * 6, 0);
-      ctx.lineTo(-19, 4);
+      ctx.moveTo(-19, -halfW);
+      ctx.lineTo(-20 - lenBoost - flick, 0);
+      ctx.lineTo(-19, halfW);
+      ctx.closePath();
       ctx.fill();
+      // Hot bright inner flame core.
+      ctx.globalAlpha = fade * 0.96;
+      ctx.fillStyle = "#f2fbff";
+      ctx.beginPath();
+      ctx.moveTo(-19, -halfW * 0.52);
+      ctx.lineTo(-20 - lenBoost * 0.58 - flick * 0.5, 0);
+      ctx.lineTo(-19, halfW * 0.52);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
     }
     drawCarBody(ctx, c.slot, color, useGlow);
     ctx.restore();
@@ -4632,6 +5108,9 @@ function startBrowserGame() {
         a: angleLerp(c0.a, c1.a, u),
         boost: lerp(c0.boost, c1.boost),
         boosting: c0.boosting || c1.boosting,
+        boostRamp: lerp(c0.boostRamp || 0, c1.boostRamp || 0),
+        boostFade: lerp(c0.boostFade || 0, c1.boostFade || 0),
+        boostBurst: lerp(c0.boostBurst || 0, c1.boostBurst || 0),
         cool: lerp(c0.cool, c1.cool),
         trail: [],
         color: c0.color,
@@ -5893,11 +6372,27 @@ function startBrowserGame() {
     };
     $("difficulty").onchange = () => {
       if (phase === "ready" || phase === "over") {
-        difficulty = $("difficulty").value;
+        difficulty = normalizeDifficulty($("difficulty").value);
+        $("difficulty").value = difficulty;
         updateModeLabels();
         sendState(true);
       }
     };
+    const aiBtn = $("aiTagsToggle");
+    if (aiBtn) {
+      const syncAiBtn = () => {
+        aiBtn.setAttribute("aria-pressed", String(showAiTags));
+        aiBtn.textContent = showAiTags ? "Hide AI indicators" : "Show AI indicators";
+      };
+      syncAiBtn();
+      aiBtn.onclick = () => {
+        showAiTags = !showAiTags;
+        try {
+          localStorage.setItem("turbo-arena-ai-tags", showAiTags ? "1" : "0");
+        } catch {}
+        syncAiBtn();
+      };
+    }
     $("perfToggle").onclick = togglePerfHud;
     const skipBtn = $("skipReplay");
     if (skipBtn) skipBtn.onclick = skipReplay;
