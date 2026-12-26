@@ -16,7 +16,14 @@ function startBrowserGame() {
     orange2: "ORANGE P2",
   };
   const SLOT_SHORT = { blue: "B1", blue2: "B2", orange: "O1", orange2: "O2" };
+  const SLOT_COLOR = {
+    blue: "#49e4ff",
+    blue2: "#5c7cff",
+    orange: "#ff9a51",
+    orange2: "#ff4f33",
+  };
   const slotTeam = (s) => (s.startsWith("orange") ? "orange" : "blue");
+  const slotColor = (s) => SLOT_COLOR[s] || "#49e4ff";
   const is2v2Mode = (m) => m === "bot2v2" || m === "local2v2";
   const isLocalMode = (m) => m === "local" || m === "local2v2";
   const VALID_MODES = ["bot", "local", "bot2v2", "local2v2"];
@@ -389,11 +396,10 @@ function startBrowserGame() {
 
   function setupThumbstick() {
     document.documentElement.classList.add("phone-pad");
-    if (slotTeam(slot) === "orange")
-      document.documentElement.style.setProperty(
-        "--stick-accent",
-        "var(--orange)",
-      );
+    document.documentElement.style.setProperty(
+      "--stick-accent",
+      slotColor(slot),
+    );
     $("digitalSteering").hidden = true;
     $("analogSteering").hidden = false;
     $("keyboardControlHint").hidden = true;
@@ -2450,7 +2456,7 @@ function startBrowserGame() {
     if ((input.dashTap || (input.dash && !c.dashHeld)) && c.cool <= 0) {
       forward = Math.min(620, Math.max(forward, 165) + 275 * difficultyScale);
       c.cool = 1.25;
-      burst(c.x, c.y, c.team === "blue" ? "#49e4ff" : "#ff9a51", 12, 120);
+      burst(c.x, c.y, slotColor(c.slot), 12, 120);
       if (!isBot) sfx("dash");
     }
     c.dashHeld = input.dash;
@@ -2688,7 +2694,7 @@ function startBrowserGame() {
     }
   }
   function drawCar(c) {
-    const color = c.team === "blue" ? "#49e4ff" : "#ff9a51";
+    const color = slotColor(c.slot);
     const useGlow = graphics === "high";
     const trs = c.trail;
     for (let i = 0; i < trs.length; i++) {
@@ -2716,26 +2722,113 @@ function startBrowserGame() {
       ctx.lineTo(-19, 4);
       ctx.fill();
     }
-    ctx.fillStyle = "#02050b";
-    ctx.fillRect(-17, -17, 11, 7);
-    ctx.fillRect(7, -17, 11, 7);
-    ctx.fillRect(-17, 10, 11, 7);
-    ctx.fillRect(7, 10, 11, 7);
-    if (useGlow) {
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 12;
+    if (c.slot === "blue2") {
+      // B2: Pointed open-wheel Formula / Interceptor wedge.
+      ctx.fillStyle = "#02050b";
+      ctx.fillRect(-19, -18, 12, 7);
+      ctx.fillRect(6, -16, 10, 6);
+      ctx.fillRect(-19, 11, 12, 7);
+      ctx.fillRect(6, 10, 10, 6);
+      if (useGlow) {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 12;
+      }
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(-22, -10);
+      ctx.lineTo(4, -12);
+      ctx.lineTo(24, -3);
+      ctx.lineTo(24, 3);
+      ctx.lineTo(4, 12);
+      ctx.lineTo(-22, 10);
+      ctx.closePath();
+      ctx.fill();
+      if (useGlow) ctx.shadowBlur = 0;
+      // Front wing + rear spoiler + center pod + racing stripe.
+      rect(18, -12, 3.5, 24, 1.5, "#dce7ff");
+      rect(-22, -13, 5, 26, 1.5, "#1d2f66");
+      rect(-8, -6, 14, 12, 4, "#0f1e38");
+      rect(7, -1.8, 12, 3.6, 1.5, "#eef4ff");
+      rect(19, -8, 3, 4, 1, "#f4ffff");
+      rect(19, 4, 3, 4, 1, "#f4ffff");
+      rect(-22, -9, 3, 4.5, 1, "#fb4566");
+      rect(-22, 4.5, 3, 4.5, 1, "#fb4566");
+    } else if (c.slot === "orange") {
+      // O1: Wide beveled Muscle Brawler.
+      ctx.fillStyle = "#02050b";
+      ctx.fillRect(-18, -18, 12, 7);
+      ctx.fillRect(6, -18, 12, 7);
+      ctx.fillRect(-18, 11, 12, 7);
+      ctx.fillRect(6, 11, 12, 7);
+      if (useGlow) {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 12;
+      }
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(-22, -13);
+      ctx.lineTo(13, -13);
+      ctx.lineTo(21, -8);
+      ctx.lineTo(21, 8);
+      ctx.lineTo(13, 13);
+      ctx.lineTo(-22, 13);
+      ctx.closePath();
+      ctx.fill();
+      if (useGlow) ctx.shadowBlur = 0;
+      // Heavy cabin, twin hood stripes & flat spoiler.
+      rect(-10, -9, 15, 18, 2, "#241914");
+      rect(7, -6.5, 11, 3.2, 1, "#fff1e0cc");
+      rect(7, 3.3, 11, 3.2, 1, "#fff1e0cc");
+      rect(-21, -11, 6, 22, 1, "#3b2318");
+      rect(16, -9, 4, 5, 1, "#fffdf5");
+      rect(16, 4, 4, 5, 1, "#fffdf5");
+      rect(-22, -10, 3.5, 5, 1, "#ff3b5c");
+      rect(-22, 5, 3.5, 5, 1, "#ff3b5c");
+    } else if (c.slot === "orange2") {
+      // O2: Compact rounded Buggy / Armored SUV.
+      ctx.fillStyle = "#02050b";
+      ctx.fillRect(-15, -17, 10, 6);
+      ctx.fillRect(5, -17, 10, 6);
+      ctx.fillRect(-15, 11, 10, 6);
+      ctx.fillRect(5, 11, 10, 6);
+      if (useGlow) {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 12;
+      }
+      rect(-20, -13, 40, 26, 11, color);
+      if (useGlow) ctx.shadowBlur = 0;
+      // Oversized rounded cabin + roof crossbars + bull-bar nose.
+      rect(-14, -9, 20, 18, 7, "#2a1212");
+      rect(-10, -1.5, 14, 3, 1.5, "#ffd0c7b8");
+      ctx.strokeStyle = "#ffd6cf";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(13, 0, 7.5, -Math.PI * 0.42, Math.PI * 0.42);
+      ctx.stroke();
+      circle(15, -5.5, 2.5, "#fff8f0");
+      circle(15, 5.5, 2.5, "#fff8f0");
+      rect(-20, -8, 3, 5, 1, "#ffccd5");
+      rect(-20, 3, 3, 5, 1, "#ffccd5");
+    } else {
+      // B1: Classic rounded GT Sport Coupe.
+      ctx.fillStyle = "#02050b";
+      ctx.fillRect(-17, -17, 11, 7);
+      ctx.fillRect(7, -17, 11, 7);
+      ctx.fillRect(-17, 10, 11, 7);
+      ctx.fillRect(7, 10, 11, 7);
+      if (useGlow) {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 12;
+      }
+      rect(-22, -12, 44, 24, 6, color);
+      if (useGlow) ctx.shadowBlur = 0;
+      rect(-7, -9, 14, 18, 4, "#112538");
+      rect(-19, -8, 8, 16, 3, "#294559");
+      rect(14, -9, 5, 6, 2, "#f4ffff");
+      rect(14, 3, 5, 6, 2, "#f4ffff");
+      rect(-22, -10, 4, 5, 1, "#fb4566");
+      rect(-22, 5, 4, 5, 1, "#fb4566");
     }
-    rect(-22, -12, 44, 24, 6, color);
-    if (useGlow) ctx.shadowBlur = 0;
-    rect(-7, -9, 14, 18, 4, "#112538");
-    if (c.slot.endsWith("2")) {
-      rect(8, -2, 12, 4, 2, "#ffffffb8");
-    }
-    rect(-19, -8, 8, 16, 3, "#294559");
-    rect(14, -9, 5, 6, 2, "#f4ffff");
-    rect(14, 3, 5, 6, 2, "#f4ffff");
-    rect(-22, -10, 4, 5, 1, "#fb4566");
-    rect(-22, 5, 4, 5, 1, "#fb4566");
     ctx.restore();
     ctx.font = "bold 10px system-ui";
     ctx.textAlign = "center";
@@ -2984,7 +3077,7 @@ function startBrowserGame() {
     $("controller").hidden = false;
     if (phoneTicket) setupThumbstick();
     updatePadHeader();
-    if (slotTeam(slot) === "orange") $("padTeam").style.color = "#ff9a51";
+    $("padTeam").style.color = slotColor(slot);
     syncDurationSelect($("padDuration"), "bot", 90);
     syncPadPrefInputs();
     applyPadLayout();
@@ -3203,7 +3296,7 @@ function startBrowserGame() {
       for (const s of ALL_SLOTS) {
         if (!opt[s]) continue;
         const card = document.createElement("div");
-        card.className = "qr-card qr-" + slotTeam(s);
+        card.className = "qr-card qr-" + s;
         const head = document.createElement("div");
         head.className = "qr-card-head";
         const dot = document.createElement("i");
